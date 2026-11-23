@@ -1,0 +1,78 @@
+# Mapping for development and tests against the mock Primero API.
+# Source codes are real OPENCHS codes (sex, case categories, service codes). The Primero
+# side is the mock's synthetic configuration, so this file is never used with a real
+# Primero instance.
+version: "mock-1.0.0"
+approval: {ministry_reference: synthetic, approved_on: "2000-01-01", approved_by: synthetic}
+module_id: primeromodule-cp
+reference_target: other_org_reference_no
+# OPENCHS stores 0 in unset ID, age and date-of-birth fields: treated as not recorded.
+unset_values: ["0"]
+
+profiles:
+  standard:  {required: [name_first, name_last, sex, age, notes_section, protection_concerns]}
+  emergency: {required: [name_first, sex, notes_section]}
+
+case_rules:
+  - {target: name_first,  source: "case.clients[0].contact_fullname", transform: split_name.first}
+  - {target: name_middle, source: "case.clients[0].contact_fullname", transform: split_name.middle}
+  - {target: name_last,   source: "case.clients[0].contact_fullname", transform: split_name.last}
+  - {target: sex,         source: "case.clients[0].contact_sex_id",   transform: "lookup:sex"}
+  - {target: age,         source: "case.clients[0].contact_age",      transform: age_from_value}
+  - {target: estimated,   source: "case.clients[0].contact_age",      transform: "constant:true"}
+  - {target: date_of_birth, source: "case.clients[0].contact_dob",    transform: epoch_or_iso_to_date}
+  - {target: location_current, source: "case.clients[0].contact_location_id_2", transform: "lookup:location"}
+  - {target: protection_concerns, source: case.cat_id_1, transform: "multi_lookup:protection_concern"}
+  - {target: notes_section, source: case.narrative, transform: "note_entry:Helpline report"}
+  - {target: other_org_reference_no, source: case.id, transform: trim}
+  - {target: telephone_current, source: "case.clients[0].contact_phone", transform: trim}
+  - {target: reporter_phone, source: case.reporter_phone, transform: trim, when: "not referral.reporter_anonymous"}
+  - {target: national_id_no, source: referral.abr_id, transform: digits_only}
+
+lookups:
+  # OPENCHS category IDs under "Gender" (root 120).
+  sex:
+    "121": {primero_id: male,   expected_label: Male,   approved: true}   # ^Male
+    "122": {primero_id: female, expected_label: Female, approved: true}   # ^Female
+  # OPENCHS main case categories (cat_id_1).
+  protection_concern:
+    "362263": {primero_id: physical_abuse, expected_label: Physical abuse, approved: true}    # ^Abuse^Physical Violence
+    "362271": {primero_id: sexual_abuse,   expected_label: Sexual abuse,   approved: true}    # ^Abuse^Sexual Violence
+    "362420": {primero_id: neglect,        expected_label: Neglect,        approved: false}   # ^Abuse^Child Neglect
+  location:
+    "LS-CC-07": {primero_id: LS0107, expected_label: Synthetic council 7, approved: true}
+
+# Codes as OPENCHS sends them (its "Ministry service" list).
+services:
+  child_protection_service: {label: Child protection, service_type: child_protection_service,
+                             transitioned_to: mock.case.worker, active: true}
+  psychosocial_service:     {label: Psychosocial support, service_type: psychosocial_service,
+                             transitioned_to: mock.case.worker, active: true}
+  health_medical_service:   {label: Health and medical care, service_type: health_medical_service,
+                             transitioned_to: mock.case.worker, active: true}
+  family_tracing_service:   {label: Family tracing and reunification, service_type: family_tracing_service,
+                             transitioned_to: mock.case.worker, active: true}
+  legal_assistance_service: {label: Legal assistance, service_type: legal_assistance_service,
+                             transitioned_to: null, active: false}
+
+referral:
+  notes_template: "Referred by Child Helpline 116 (ref {referral_ref})"
+
+consent:
+  services_target: consent_for_services
+  disclosure_target: disclosure_other_orgs
+  basis_target: legitimate_basis
+
+update_types:
+  supplementary_information: {enabled: true}
+  complete_partial: {enabled: true}
+  correction: {enabled: true, requires_reason: true}
+  re_referral: {enabled: true, requires_reason: true}
+
+protected_targets: [status, workflow, owned_by, assigned_user_names, approval_status_case_plan,
+                    approval_status_closure, referred_users, transferred_to_users]
+never_send: [plan, case_plan, recordings, attachments, photos, documents, file_links, token]
+
+# Short intervals so retries are visible in a demo.
+retry: {intervals_minutes: [0.25, 0.5, 1, 2]}
+flags: {supporting_material_indicator: false}

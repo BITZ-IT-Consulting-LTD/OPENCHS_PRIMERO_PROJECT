@@ -1,0 +1,223 @@
+"""Read-only configuration status page, /admin/primero/status/ (System Design Document, section 12.4).
+
+Shows whether the gateway is set up and healthy without exposing any secret: Tier 1
+secrets appear only as "set" or "not set". The connection test logs in to Primero and
+reads the form list; it reports success, error class and latency, never data. The
+drift check compares the mapping with Primero's forms and lookups (section 8.4.5); a
+passing run clears a drift block.
+"""
+
+import time
+from datetime import timedelta
+from pathlib import Path
+
+from django.conf import settings
+from django.contrib import admin
+from django.core.exceptions import PermissionDenied
+from django.db.models import Count, Min
+from django.template.response import TemplateResponse
+from django.utils import timezone
+from django.views.decorators.http import require_http_methods
+
+from .admin import is_operator, status_badge
+from .client.api import PrimeroClient
+from .client.errors import PrimeroError
+from .enums import PENDING_STATUSES, OperationStatus
+from .health import health_status
+from .mapping import drift
+from .mapping.config import get_mapping, mapping_ready
+from .models import Alert, GatewayState, JobRun, Operation, WorkerHeartbeat
+
+SECRET_SETTINGS = ("PASSWORD", "PAYLOAD_KEYS", "UUID_NAMESPACE")
+SHOWN_SETTINGS = (
+    "BASE_URL",
+    "USERNAME",
+    "CONNECT_TIMEOUT",
+    "READ_TIMEOUT",
+    "WORKER_BATCH",
+    "WORKER_POLL_SECONDS",
+    "LEASE_SECONDS",
+    "CIRCUIT_THRESHOLD",
+    "CIRCUIT_COOLDOWN_SECONDS",
+    "API_THROTTLE",
+    "DRIFT_CHECK_MINUTES",
+    "RECONCILE_MODE",
+    "MOCK_ENABLED",
+)
+
+
+@require_http_methods(["GET", "POST"])
+def status_view(request):
+    if not is_operator(request.user):
+        raise PermissionDenied
+    action = request.POST.get("action") if request.method == "POST" else None
+    connection = _test_connection() if action == "test_connection" else None
+    drift_error = _run_drift(request.user.get_username()) if action == "drift" else None
+    ready, checks = health_status()
+    context = {
+        **admin.site.each_context(request),
+        "title": "Gateway status",
+        "ready": ready,
+        "checks": checks,
+        "mapping": _mapping_panel(),
+        "settings_rows": _settings_rows(),
+        "workers": _workers(),
+        "queue": _queue(),
+        "circuit": (GatewayState.objects.filter(key="circuit").values_list("value", flat=True).first() or {}),
+        "open_alerts": Alert.objects.filter(resolved_at__isnull=True).order_by("-opened_at"),
+        "connection": connection,
+        "drift": drift.last_result(),
+        "drift_error": drift_error,
+        "drift_job": JobRun.objects.filter(job_name=drift.JOB_NAME).first(),
+        "drift_minutes": settings.PRIMERO["DRIFT_CHECK_MINUTES"],
+    }
+    return TemplateResponse(request, "admin/primero/status.html", context)
+
+
+@require_http_methods(["GET"])
+def mapping_view(request):
+    """Read-only view of the active mapping, /admin/primero/mapping/ (sections 8.3, 12.4)."""
+    if not is_operator(request.user):
+        raise PermissionDenied
+    ok, error = mapping_ready()
+    context = {
+        **admin.site.each_context(request),
+        "title": "Mapping",
+        "ok": ok,
+        "error": error,
+        "file": Path(settings.PRIMERO["MAPPING_FILE"]).name,
+        "drift": drift.last_result(),
+    }
+    if ok:
+        context.update(_mapping_detail(get_mapping(), context["drift"]))
+    return TemplateResponse(request, "admin/primero/mapping.html", context)
+
+
+def _approval(cfg) -> dict:
+    """The approval block of the active mapping, without empty entries."""
+    return {key: value for key, value in cfg.approval.items() if value}
+
+
+def _mapping_detail(cfg, drift_result: dict | None) -> dict:
+    # Findings are recorded as lookups/<table>/<code>; only trust them for this exact mapping.
+    findings: dict[str, str] = {}
+    current = bool(drift_result) and drift_result.get("mapping_hash") == cfg.hash
+    if current:
+        for item in [*drift_result.get("warnings", []), *drift_result.get("errors", [])]:
+            findings[item["subject"]] = item["code"]
+    sheets = getattr(cfg, "sheets", None) or {}
+    tables, approved, unapproved = [], 0, 0
+    for name, rows in cfg.lookups.items():
+        listed = sheets.get(name) or [{"openchs_code": code, **row} for code, row in rows.items()]
+        shown = []
+        for row in listed:
+            is_approved = bool(row.get("approved"))
+            approved += is_approved
+            unapproved += not is_approved
+            code = str(row["openchs_code"])
+            live = findings.get(f"lookups/{name}/{code}", "no finding") if current else "not checked"
+            shown.append(
+                {
+                    "code": code,
+                    "label": row.get("openchs_label", ""),
+                    "primero_id": row.get("primero_id") or "",
+                    "expected_label": row.get("expected_label") or "",
+                    "approved": is_approved,
+                    "live": live,
+                    "live_bad": live not in ("no finding", "not checked"),
+                }
+            )
+        tables.append({"name": name, "rows": shown})
+    services = [
+        {
+            "code": code,
+            "label": svc.get("label", ""),
+            "service_type": svc.get("service_type", ""),
+            "recipient": svc.get("transitioned_to") or "",
+            "active": bool(svc.get("active")),
+        }
+        for code, svc in sorted(cfg.services.items())
+    ]
+    return {
+        "version": cfg.version,
+        "hash": cfg.hash[:12],
+        "approval": _approval(cfg),
+        "tables": tables,
+        "approved_count": approved,
+        "unapproved_count": unapproved,
+        "services": services,
+        "drift_current": current,
+    }
+
+
+def _mapping_panel() -> dict:
+    ok, error = mapping_ready()
+    panel = {"ok": ok, "error": error, "file": Path(settings.PRIMERO["MAPPING_FILE"]).name}
+    if ok:
+        cfg = get_mapping()
+        panel.update(
+            version=cfg.version,
+            hash=cfg.hash[:12],
+            services=sorted(cfg.active_services()),
+        )
+    return panel
+
+
+def _settings_rows() -> list[tuple[str, str]]:
+    rows = [(name, str(settings.PRIMERO[name])) for name in SHOWN_SETTINGS]
+    rows += [(name, "set" if settings.PRIMERO[name] else "not set") for name in SECRET_SETTINGS]
+    return rows
+
+
+def _workers() -> list[dict]:
+    stale = timezone.now() - timedelta(seconds=settings.PRIMERO["HEARTBEAT_STALE_SECONDS"])
+    return [
+        {"worker": hb, "alive": hb.last_seen_at >= stale}
+        for hb in WorkerHeartbeat.objects.order_by("-last_seen_at")[:10]
+    ]
+
+
+def _queue() -> dict:
+    counts = dict(Operation.objects.values_list("status").annotate(n=Count("id")))
+    oldest_due = Operation.objects.filter(status__in=PENDING_STATUSES).aggregate(at=Min("next_attempt_at"))["at"]
+    return {
+        "rows": [(status_badge(status), counts.get(status, 0)) for status in OperationStatus.values],
+        "oldest_due": oldest_due,
+    }
+
+
+def _test_connection() -> dict:
+    started = time.monotonic()
+    client = None
+    try:
+        client = PrimeroClient.from_settings()
+        forms = client.get_forms()
+        outcome = {"ok": True, "detail": f"Logged in and read {len(forms)} form definitions."}
+    except PrimeroError as exc:
+        outcome = {"ok": False, "detail": f"{type(exc).__name__} ({exc.error_class})"}
+    except Exception as exc:  # configuration problems: report the class only, never the message
+        outcome = {"ok": False, "detail": type(exc).__name__}
+    finally:
+        if client is not None:
+            try:
+                client.logout()
+            except Exception:  # best effort; the token expires anyway
+                pass
+    outcome["latency_ms"] = round((time.monotonic() - started) * 1000)
+    return outcome
+
+
+def _run_drift(username: str) -> str | None:
+    """Run the drift check now. Returns an error description if Primero could not be read."""
+    client = None
+    try:
+        client = PrimeroClient.from_settings()
+        drift.run_check(client, get_mapping(), actor=username)
+    except PrimeroError as exc:
+        return f"{type(exc).__name__} ({exc.error_class})"
+    except Exception as exc:  # configuration problems: report the class only
+        return type(exc).__name__
+    finally:
+        if client is not None:
+            client.logout()
+    return None

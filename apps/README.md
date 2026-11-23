@@ -3,7 +3,7 @@
 | App | Path | Role | Status |
 |---|---|---|---|
 | **OPENCHS** | [`openchs/`](openchs/README.md) | Child Helpline 116 case management. Hosts the D2 referral features: **Refer to CPIMS+**, the optional ABR ID, validation, technical status and **Send Update** | Placeholder. Will be added as a git submodule pointing at the OpenCHS repository |
-| **BITZ Integration Gateway** | [`gateway/`](gateway/README.md) | D3 outbound REST API client between OPENCHS and Primero CPIMS+ | Planned layout only; no code yet |
+| **BITZ Integration Gateway** | [`gateway/`](gateway/README.md) | D3 outbound REST API client between OPENCHS and Primero CPIMS+ | Skeleton running: Docker stack, health endpoint, worker, mock Primero, CI |
 
 ```
 OPENCHS  →  BITZ Integration Gateway  →  Primero CPIMS+ API (Lesotho)

@@ -1,0 +1,81 @@
+# Local development stack: PostgreSQL, the gateway API and the delivery worker.
+# Usage: cp .env.example .env && docker compose up --build
+name: primero-gateway
+
+x-gateway: &gateway
+  # backend and primero_worker run the same image, so they are always the same version.
+  image: primero-gateway:dev
+  build:
+    context: .
+    args:
+      REQUIREMENTS: ${REQUIREMENTS:-dev.txt}
+  env_file: .env
+  environment:
+    DB_HOST: db
+  # Source mounted for development so code changes and generated migrations are shared.
+  volumes:
+    - .:/app
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_started
+  restart: unless-stopped
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${DB_NAME:-gateway}
+      POSTGRES_USER: ${DB_USER:-gateway}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-gateway} -d ${DB_NAME:-gateway}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Short-lived counters for the per-client rate limit only (no queue, no case data),
+  # so nothing is persisted and the port is not published.
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb",
+              "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  backend:
+    <<: *gateway
+    # One process (with threads) so the in-memory mock Primero is shared; reload on code changes.
+    command: ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "1", "--threads", "8", "--reload",
+              "--access-logfile", "-", "gateway.wsgi"]
+    ports:
+      - "${GATEWAY_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/primero/v1/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  primero_worker:
+    <<: *gateway
+    environment:
+      DB_HOST: db
+      SKIP_MIGRATIONS: "1"
+    depends_on:
+      db:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    command: ["python", "manage.py", "primero_worker"]
+    stop_grace_period: 60s
+
+volumes:
+  pgdata:

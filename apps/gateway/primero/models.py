@@ -1,0 +1,268 @@
+"""Gateway data model (System Design Document, section 5).
+
+Timestamps that drive ordering, leases and retries are set from the database
+clock (`now()`), never from the application server.
+"""
+
+import uuid
+
+from django.contrib.postgres.fields import ArrayField
+from django.db import models
+from django.db.models import Func, Q, Value
+from django.db.models.functions import Now
+
+from .enums import (
+    ActorType,
+    AttemptOutcome,
+    CallbackStatus,
+    ErrorClass,
+    LinkageState,
+    NeedsActionCode,
+    OperationStatus,
+    OperationType,
+    Step,
+    UpdateType,
+)
+
+OPERATION_SEQUENCE = "primero_operation_seq"
+
+
+class ClientCredential(models.Model):
+    """A system allowed to call the inbound API (normally the OPENCHS server of one environment)."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=100, unique=True)
+    key_prefix = models.CharField(max_length=8, unique=True)
+    key_hash = models.CharField(max_length=64)
+    allowed_ips = ArrayField(models.GenericIPAddressField(), default=list, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(db_default=Now())
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "primero_client_credential"
+
+    def __str__(self):
+        return self.name
+
+
+class Referral(models.Model):
+    """Permanent link between an OPENCHS referral and the Primero case."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    referral_ref = models.CharField(max_length=32, unique=True)
+    client = models.ForeignKey(ClientCredential, on_delete=models.PROTECT, related_name="referrals")
+    openchs_case_id = models.CharField(max_length=64, db_index=True)
+    openchs_referral_id = models.CharField(max_length=64)
+    service_code = models.CharField(max_length=64)
+    primero_case_uuid = models.UUIDField()
+    primero_case_display_id = models.CharField(max_length=64, null=True, blank=True)
+    linkage_state = models.CharField(max_length=16, choices=LinkageState.choices, default=LinkageState.PENDING)
+    parent_referral = models.ForeignKey(
+        "self", on_delete=models.PROTECT, null=True, blank=True, related_name="re_referrals"
+    )
+    created_by = models.CharField(max_length=150)
+    created_at = models.DateTimeField(db_default=Now())
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "primero_referral"
+        constraints = [
+            models.UniqueConstraint(fields=["client", "openchs_referral_id"], name="uq_referral_client_ref"),
+            # Re-referrals share the original case UUID; only original referrals must be unique.
+            models.UniqueConstraint(
+                fields=["primero_case_uuid"],
+                condition=Q(parent_referral__isnull=True),
+                name="uq_referral_case_uuid_original",
+            ),
+        ]
+
+    def __str__(self):
+        return self.referral_ref
+
+
+class Operation(models.Model):
+    """The unit of work and the queue entry."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    seq = models.BigIntegerField(
+        unique=True,
+        editable=False,
+        db_default=Func(Value(OPERATION_SEQUENCE), function="nextval", output_field=models.BigIntegerField()),
+    )
+    referral = models.ForeignKey(Referral, on_delete=models.PROTECT, related_name="operations")
+    client = models.ForeignKey(ClientCredential, on_delete=models.PROTECT, related_name="operations")
+    type = models.CharField(max_length=20, choices=OperationType.choices)
+    update_type = models.CharField(max_length=40, choices=UpdateType.choices, null=True, blank=True)
+    idempotency_key = models.CharField(max_length=100)
+    request_fingerprint = models.CharField(max_length=64)
+    status = models.CharField(max_length=16, choices=OperationStatus.choices, default=OperationStatus.QUEUED)
+    step = models.CharField(max_length=24, choices=Step.choices)
+    attempt_count = models.PositiveSmallIntegerField(default=0)
+    retries_used = models.PositiveSmallIntegerField(default=0)
+    failed_at = models.DateTimeField(null=True, blank=True)
+    next_attempt_at = models.DateTimeField(null=True, blank=True, db_default=Now())
+    lease_owner = models.CharField(max_length=64, null=True, blank=True)
+    lease_until = models.DateTimeField(null=True, blank=True)
+    last_error_class = models.CharField(max_length=16, choices=ErrorClass.choices, null=True, blank=True)
+    last_http_status = models.PositiveSmallIntegerField(null=True, blank=True)
+    needs_action_code = models.CharField(max_length=48, choices=NeedsActionCode.choices, null=True, blank=True)
+    needs_action_detail = models.CharField(max_length=300, null=True, blank=True)
+    mapping_version = models.CharField(max_length=40)
+    mapping_hash = models.CharField(max_length=64)
+    payload_ciphertext = models.BinaryField(null=True, blank=True)
+    payload_key_id = models.PositiveSmallIntegerField(null=True, blank=True)
+    subform_ids = models.JSONField(default=dict, blank=True)
+    initiated_by = models.CharField(max_length=150)
+    created_at = models.DateTimeField(db_default=Now())
+    updated_at = models.DateTimeField(auto_now=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "primero_operation"
+        constraints = [
+            models.UniqueConstraint(fields=["client", "idempotency_key"], name="uq_operation_client_key"),
+        ]
+        indexes = [
+            models.Index(
+                fields=["next_attempt_at"],
+                condition=Q(status__in=[OperationStatus.QUEUED, OperationStatus.RETRY_WAIT]),
+                name="ix_op_due",
+            ),
+            models.Index(fields=["lease_until"], condition=Q(status=OperationStatus.SENDING), name="ix_op_lease"),
+            models.Index(fields=["referral", "seq"], name="ix_op_referral_seq"),
+            models.Index(fields=["status"], name="ix_op_status"),
+        ]
+
+    def __str__(self):
+        return f"{self.type} {self.id}"
+
+
+class Attempt(models.Model):
+    """Evidence of every attempt. No request or response bodies are stored."""
+
+    operation = models.ForeignKey(Operation, on_delete=models.CASCADE, related_name="attempts")
+    attempt_no = models.PositiveSmallIntegerField()
+    step = models.CharField(max_length=24, choices=Step.choices)
+    started_at = models.DateTimeField(db_default=Now())
+    finished_at = models.DateTimeField(null=True, blank=True)
+    outcome = models.CharField(max_length=16, choices=AttemptOutcome.choices, null=True, blank=True)
+    http_status = models.PositiveSmallIntegerField(null=True, blank=True)
+    error_code = models.CharField(max_length=64, null=True, blank=True)
+    duration_ms = models.PositiveIntegerField(null=True, blank=True)
+    worker_id = models.CharField(max_length=64)
+
+    class Meta:
+        db_table = "primero_attempt"
+        indexes = [models.Index(fields=["operation", "attempt_no"], name="ix_attempt_operation")]
+
+
+class AuditEvent(models.Model):
+    """Append-only, hash-chained audit trail. Written only through `primero.audit.writer`."""
+
+    occurred_at = models.DateTimeField(db_default=Now())
+    event_type = models.CharField(max_length=40)
+    actor_type = models.CharField(max_length=10, choices=ActorType.choices)
+    actor_id = models.CharField(max_length=150)
+    referral_id = models.UUIDField(null=True, blank=True)
+    operation_id = models.UUIDField(null=True, blank=True)
+    data = models.JSONField(default=dict)
+    prev_hash = models.CharField(max_length=64)
+    hash = models.CharField(max_length=64)
+
+    class Meta:
+        db_table = "primero_audit_event"
+        indexes = [
+            models.Index(fields=["referral_id"], name="ix_audit_referral"),
+            models.Index(fields=["operation_id"], name="ix_audit_operation"),
+        ]
+
+
+class GatewayState(models.Model):
+    """Gateway-wide runtime state held as single rows (`circuit`, `auth_pause`, `drain`)."""
+
+    key = models.CharField(max_length=50, primary_key=True)
+    value = models.JSONField(default=dict)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "primero_gateway_state"
+
+
+class WorkerHeartbeat(models.Model):
+    """One row per worker process; the health check and alerts read it."""
+
+    worker_id = models.CharField(max_length=100, primary_key=True)
+    hostname = models.CharField(max_length=255)
+    pid = models.PositiveIntegerField(null=True, blank=True)
+    version = models.CharField(max_length=40, blank=True, default="")
+    started_at = models.DateTimeField()
+    last_seen_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "primero_worker_heartbeat"
+
+
+class JobRun(models.Model):
+    """Single-run guard for periodic jobs."""
+
+    job_name = models.CharField(max_length=50, primary_key=True)
+    last_started_at = models.DateTimeField(null=True, blank=True)
+    last_finished_at = models.DateTimeField(null=True, blank=True)
+    last_result = models.CharField(max_length=200, blank=True, default="")
+
+    class Meta:
+        db_table = "primero_job_run"
+
+
+class CallbackOutbox(models.Model):
+    """Durable queue of status notifications to OPENCHS. Status data only, never case content."""
+
+    operation = models.ForeignKey(Operation, on_delete=models.CASCADE, related_name="callbacks")
+    status = models.CharField(max_length=16, choices=CallbackStatus.choices, default=CallbackStatus.PENDING)
+    body = models.JSONField()
+    attempts = models.PositiveSmallIntegerField(default=0)
+    next_attempt_at = models.DateTimeField(db_default=Now())
+    delivered_at = models.DateTimeField(null=True, blank=True)
+    last_http_status = models.PositiveSmallIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(db_default=Now())
+
+    class Meta:
+        db_table = "primero_callback_outbox"
+        indexes = [
+            models.Index(
+                fields=["next_attempt_at"], condition=Q(status=CallbackStatus.PENDING), name="ix_callback_due"
+            ),
+        ]
+
+
+class Outage(models.Model):
+    """One row per Primero outage (circuit opened, then closed)."""
+
+    opened_at = models.DateTimeField(db_default=Now())
+    closed_at = models.DateTimeField(null=True, blank=True)
+    failures_seen = models.PositiveIntegerField(default=0)
+    operations_requeued = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        db_table = "primero_outage"
+
+
+class Alert(models.Model):
+    """Open alerts with de-duplication."""
+
+    kind = models.CharField(max_length=40)
+    dedup_key = models.CharField(max_length=120)
+    opened_at = models.DateTimeField(db_default=Now())
+    last_notified_at = models.DateTimeField(null=True, blank=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    occurrences = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        db_table = "primero_alert"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["dedup_key"], condition=Q(resolved_at__isnull=True), name="uq_alert_open_dedup"
+            ),
+        ]

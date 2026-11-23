@@ -1,0 +1,483 @@
+"""Operator admin (System Design Document, section 8.10).
+
+Read-only and metadata only: no view shows a payload, a narrative or any other case
+content. Access needs staff status plus membership of the `primero-operators` group.
+Opening an operation is recorded in the audit trail.
+"""
+
+from django import forms
+from django.contrib import admin, messages
+from django.core.exceptions import PermissionDenied
+from django.core.validators import RegexValidator
+from django.http import HttpResponseRedirect
+from django.template.response import TemplateResponse
+from django.urls import path, reverse
+from django.utils.html import format_html, format_html_join
+
+from .audit.writer import record
+from .enums import ActorType, OperationStatus
+from .models import (
+    Alert,
+    Attempt,
+    AuditEvent,
+    ClientCredential,
+    GatewayState,
+    Operation,
+    Outage,
+    Referral,
+    WorkerHeartbeat,
+)
+from .services import operator_actions as ops
+
+OPERATOR_GROUP = "primero-operators"
+
+admin.site.site_header = "OPENCHS Child Helpline gateway"
+admin.site.site_title = "Gateway admin"
+admin.site.index_title = "Operations"
+admin.site.index_template = "admin/primero/index.html"
+
+STATUS_COLOURS = {
+    OperationStatus.QUEUED: "#6b7280",
+    OperationStatus.SENDING: "#2563eb",
+    OperationStatus.RETRY_WAIT: "#d97706",
+    OperationStatus.DELIVERED: "#15803d",
+    OperationStatus.NEEDS_ACTION: "#b91c1c",
+    OperationStatus.UNRESOLVED: "#7c3aed",
+    OperationStatus.FAILED: "#b91c1c",
+    OperationStatus.CANCELLED: "#6b7280",
+}
+
+
+def is_operator(user) -> bool:
+    if not (user.is_active and user.is_staff):
+        return False
+    return user.is_superuser or user.groups.filter(name=OPERATOR_GROUP).exists()
+
+
+def status_badge(status: str):
+    colour = STATUS_COLOURS.get(status, "#6b7280")
+    return format_html(
+        '<span style="background:{};color:#fff;padding:2px 8px;border-radius:10px;white-space:nowrap">{}</span>',
+        colour,
+        status.replace("_", " "),
+    )
+
+
+# Operator actions: key -> (label, allowed reason codes, evidence field offered)
+OPERATOR_ACTIONS = {
+    "retry": ("Retry now", ops.RETRY_REASONS, False),
+    "cancel": ("Cancel", ops.CANCEL_REASONS, False),
+    "revalidate": ("Re-validate with the current mapping", ops.REVALIDATE_REASONS, False),
+    "resolve_exists": ("Resolve uncertain: exists in CPIMS+", ops.RESOLVE_REASONS, True),
+    "resolve_absent": ("Resolve uncertain: does not exist in CPIMS+", ops.RESOLVE_REASONS, False),
+    "clear_circuit": ("Clear circuit / auth pause", ops.CIRCUIT_REASONS, False),
+}
+
+
+class ReasonForm(forms.Form):
+    """A fixed list of reason codes; nothing typed freely except a short validated reference."""
+
+    reason_code = forms.ChoiceField(label="Reason")
+    evidence_ref = forms.CharField(
+        label="Primero display ID of the existing case",
+        required=False,
+        max_length=64,
+        validators=[RegexValidator(ops.EVIDENCE_PATTERN, "Use letters, digits, . _ / - only.")],
+    )
+
+    def __init__(self, *args, action_key, **kwargs):
+        super().__init__(*args, **kwargs)
+        _, reasons, evidence = OPERATOR_ACTIONS[action_key]
+        self.fields["reason_code"].choices = [(r.value, r.label) for r in reasons]
+        if not evidence:
+            del self.fields["evidence_ref"]
+
+
+def run_operator_action(request, model_admin, key, items, back_url, apply_one):
+    """Confirmation page, then apply `apply_one(item, form.cleaned_data)` to each item.
+
+    `items` are (id, label) pairs with metadata only. Refusals are reported per item.
+    """
+    if not is_operator(request.user):
+        raise PermissionDenied
+    label = OPERATOR_ACTIONS[key][0]
+    if "apply" in request.POST:
+        form = ReasonForm(request.POST, action_key=key)
+        if form.is_valid():
+            done = 0
+            for item_id, item_label in items:
+                try:
+                    apply_one(item_id, form.cleaned_data)
+                    done += 1
+                except ops.OperatorActionError as exc:
+                    messages.error(request, f"{item_label}: {exc}")
+            if done:
+                messages.success(request, f"{label}: {done} done.")
+            return HttpResponseRedirect(back_url)
+    else:
+        form = ReasonForm(action_key=key)
+    context = {
+        **model_admin.admin_site.each_context(request),
+        "title": label,
+        "action_key": key,
+        "items": items,
+        "form": form,
+        "back_url": back_url,
+        "opts": model_admin.model._meta,
+    }
+    return TemplateResponse(request, "admin/primero/operator_action.html", context)
+
+
+class ReadOnlyOperatorAdmin(admin.ModelAdmin):
+    """Operators may look; changes go through audited actions only."""
+
+    def has_module_permission(self, request):
+        return is_operator(request.user)
+
+    def has_view_permission(self, request, obj=None):
+        return is_operator(request.user)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def has_operate_permission(self, request):
+        return is_operator(request.user)
+
+
+class ReadOnlyInline(admin.TabularInline):
+    extra = 0
+    can_delete = False
+    show_change_link = False
+
+    def has_view_permission(self, request, obj=None):
+        return is_operator(request.user)
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+class AttemptInline(ReadOnlyInline):
+    model = Attempt
+    fields = ("attempt_no", "step", "outcome", "http_status", "error_code", "duration_ms", "started_at", "worker_id")
+    readonly_fields = fields
+    ordering = ("started_at",)
+    verbose_name_plural = "Attempts (calls to Primero)"
+
+
+class OperationInline(ReadOnlyInline):
+    model = Operation
+    fields = ("operation_link", "type", "update_type", "badge", "step", "created_at")
+    readonly_fields = fields
+    ordering = ("seq",)
+
+    @admin.display(description="Operation")
+    def operation_link(self, obj):
+        url = reverse("admin:primero_operation_change", args=[obj.pk])
+        return format_html('<a href="{}">{}</a>', url, str(obj.pk)[:8])
+
+    @admin.display(description="Status")
+    def badge(self, obj):
+        return status_badge(obj.status)
+
+
+@admin.register(Operation)
+class OperationAdmin(ReadOnlyOperatorAdmin):
+    list_display = (
+        "seq",
+        "short_id",
+        "referral_link",
+        "type",
+        "badge",
+        "step",
+        "attempt_count",
+        "retries_used",
+        "last_error_class",
+        "needs_action_code",
+        "created_at",
+        "updated_at",
+    )
+    list_display_links = ("seq", "short_id")
+    list_filter = ("status", "type", "last_error_class", "step", "needs_action_code", "created_at")
+    search_fields = ("id", "referral__referral_ref", "referral__openchs_referral_id")
+    ordering = ("-seq",)
+    list_select_related = ("referral", "client")
+    fieldsets = (
+        (None, {"fields": ("id", "referral_link", "client", "type", "update_type", "badge", "step")}),
+        (
+            "Delivery",
+            {
+                "fields": (
+                    "attempt_count",
+                    "retries_used",
+                    "next_attempt_at",
+                    "last_error_class",
+                    "last_http_status",
+                    "lease_owner",
+                    "lease_until",
+                    "completed_at",
+                    "failed_at",
+                )
+            },
+        ),
+        ("Needs action", {"fields": ("needs_action_code", "needs_action_detail")}),
+        (
+            "Provenance",
+            {"fields": ("initiated_by", "mapping_version", "mapping_hash", "payload_held", "created_at", "updated_at")},
+        ),
+        ("Audit trail", {"fields": ("audit_trail",)}),
+    )
+    readonly_fields = tuple(field for _, opts in fieldsets for field in opts["fields"])
+    inlines = (AttemptInline,)
+    actions = ("retry_now", "cancel_operations", "revalidate", "resolve_exists", "resolve_absent")
+    change_form_template = "admin/primero/operation_change_form.html"
+
+    # -- operator actions (section 8.10) ------------------------------------------
+
+    def _apply(self, request, key, queryset, back_url=None):
+        actor = request.user.get_username()
+        items = [(str(op.pk), f"{op.referral.referral_ref} / {str(op.pk)[:8]}") for op in queryset.order_by("seq")]
+
+        def apply_one(op_id, data):
+            if key == "retry":
+                ops.retry_now(op_id, actor, data["reason_code"])
+            elif key == "cancel":
+                ops.cancel(op_id, actor, data["reason_code"])
+            elif key == "revalidate":
+                ops.revalidate(op_id, actor, data["reason_code"])
+            else:
+                ops.resolve_uncertain(
+                    op_id,
+                    actor,
+                    data["reason_code"],
+                    exists=key == "resolve_exists",
+                    evidence_ref=data.get("evidence_ref", ""),
+                )
+
+        listing = back_url or reverse("admin:primero_operation_changelist")
+        return run_operator_action(request, self, key, items, listing, apply_one)
+
+    def get_urls(self):
+        custom = [
+            path(
+                "<uuid:object_id>/operate/<str:key>/",
+                self.admin_site.admin_view(self.operate_single),
+                name="primero_operation_operate",
+            )
+        ]
+        return custom + super().get_urls()
+
+    def operate_single(self, request, object_id, key):
+        if key not in ("retry", "cancel", "revalidate", "resolve_exists", "resolve_absent"):
+            raise PermissionDenied
+        queryset = Operation.objects.filter(pk=object_id).select_related("referral")
+        back = reverse("admin:primero_operation_change", args=[object_id])
+        return self._apply(request, key, queryset, back)
+
+    def change_view(self, request, object_id, form_url="", extra_context=None):
+        extra_context = {
+            **(extra_context or {}),
+            "operator_links": (
+                [
+                    (label, reverse("admin:primero_operation_operate", args=[object_id, key]))
+                    for key, label in (
+                        ("retry", "Retry now"),
+                        ("cancel", "Cancel"),
+                        ("revalidate", "Re-validate"),
+                        ("resolve_exists", "Resolve: exists"),
+                        ("resolve_absent", "Resolve: does not exist"),
+                    )
+                ]
+                if is_operator(request.user)
+                else []
+            ),
+        }
+        return self._change_view(request, object_id, form_url, extra_context)
+
+    @admin.action(description="Retry now (failed, retry wait or retryable Needs Action)", permissions=["operate"])
+    def retry_now(self, request, queryset):
+        return self._apply(request, "retry", queryset)
+
+    @admin.action(description="Cancel (before the case is created)", permissions=["operate"])
+    def cancel_operations(self, request, queryset):
+        return self._apply(request, "cancel", queryset)
+
+    @admin.action(description="Re-validate with the current mapping (Needs Action)", permissions=["operate"])
+    def revalidate(self, request, queryset):
+        return self._apply(request, "revalidate", queryset)
+
+    @admin.action(description="Resolve uncertain: exists in CPIMS+", permissions=["operate"])
+    def resolve_exists(self, request, queryset):
+        return self._apply(request, "resolve_exists", queryset)
+
+    @admin.action(description="Resolve uncertain: does not exist in CPIMS+", permissions=["operate"])
+    def resolve_absent(self, request, queryset):
+        return self._apply(request, "resolve_absent", queryset)
+
+    @admin.display(description="Operation", ordering="id")
+    def short_id(self, obj):
+        return str(obj.pk)[:8]
+
+    @admin.display(description="Referral", ordering="referral__referral_ref")
+    def referral_link(self, obj):
+        url = reverse("admin:primero_referral_change", args=[obj.referral_id])
+        return format_html('<a href="{}">{}</a>', url, obj.referral.referral_ref)
+
+    @admin.display(description="Status", ordering="status")
+    def badge(self, obj):
+        return status_badge(obj.status)
+
+    @admin.display(description="Encrypted payload held", boolean=True)
+    def payload_held(self, obj):
+        return obj.payload_ciphertext is not None
+
+    @admin.display(description="Events")
+    def audit_trail(self, obj):
+        events = AuditEvent.objects.filter(operation_id=obj.pk).order_by("id")
+        if not events:
+            return "No events."
+        rows = format_html_join(
+            "",
+            "<tr><td>{}</td><td>{}</td><td>{}: {}</td><td><code>{}</code></td></tr>",
+            (
+                (e.occurred_at.strftime("%Y-%m-%d %H:%M:%S"), e.event_type, e.actor_type, e.actor_id, e.data or "")
+                for e in events
+            ),
+        )
+        return format_html(
+            "<table><thead><tr><th>Time (UTC)</th><th>Event</th><th>Actor</th><th>Details</th></tr></thead>"
+            "<tbody>{}</tbody></table>",
+            rows,
+        )
+
+    def _change_view(self, request, object_id, form_url, extra_context):
+        if is_operator(request.user) and Operation.objects.filter(pk=object_id).exists():
+            record("admin_viewed", ActorType.OPERATOR, request.user.get_username(), operation=object_id)
+        return super().change_view(request, object_id, form_url, extra_context)
+
+
+@admin.register(Referral)
+class ReferralAdmin(ReadOnlyOperatorAdmin):
+    list_display = (
+        "referral_ref",
+        "openchs_referral_id",
+        "service_code",
+        "linkage_state",
+        "primero_case_display_id",
+        "latest_status",
+        "client",
+        "created_by",
+        "created_at",
+    )
+    list_filter = ("linkage_state", "service_code", "client", "created_at")
+    search_fields = ("referral_ref", "openchs_referral_id", "openchs_case_id", "primero_case_display_id")
+    ordering = ("-created_at",)
+    list_select_related = ("client",)
+    fields = (
+        "referral_ref",
+        "client",
+        "openchs_case_id",
+        "openchs_referral_id",
+        "service_code",
+        "linkage_state",
+        "primero_case_uuid",
+        "primero_case_display_id",
+        "parent_referral",
+        "created_by",
+        "created_at",
+        "updated_at",
+    )
+    readonly_fields = fields
+    inlines = (OperationInline,)
+
+    @admin.display(description="Latest operation")
+    def latest_status(self, obj):
+        op = obj.operations.order_by("-seq").first()
+        return status_badge(op.status) if op else "-"
+
+
+@admin.register(Alert)
+class AlertAdmin(ReadOnlyOperatorAdmin):
+    list_display = ("kind", "dedup_key", "opened_at", "last_notified_at", "occurrences", "is_open")
+    list_filter = ("kind", "resolved_at")
+    ordering = ("-opened_at",)
+    readonly_fields = ("kind", "dedup_key", "opened_at", "last_notified_at", "resolved_at", "occurrences")
+
+    @admin.display(description="Open", boolean=True)
+    def is_open(self, obj):
+        return obj.resolved_at is None
+
+
+@admin.register(Outage)
+class OutageAdmin(ReadOnlyOperatorAdmin):
+    list_display = ("opened_at", "closed_at", "failures_seen", "operations_requeued")
+    ordering = ("-opened_at",)
+    readonly_fields = list_display
+
+
+@admin.register(AuditEvent)
+class AuditEventAdmin(ReadOnlyOperatorAdmin):
+    list_display = ("id", "occurred_at", "event_type", "actor_type", "actor_id", "operation_id", "data")
+    list_filter = ("event_type", "actor_type")
+    search_fields = ("operation_id", "referral_id", "actor_id")
+    ordering = ("-id",)
+    readonly_fields = (
+        "occurred_at",
+        "event_type",
+        "actor_type",
+        "actor_id",
+        "referral_id",
+        "operation_id",
+        "data",
+        "prev_hash",
+        "hash",
+    )
+
+
+@admin.register(ClientCredential)
+class ClientCredentialAdmin(ReadOnlyOperatorAdmin):
+    """Key hashes are never shown; keys are issued and revoked by management command."""
+
+    list_display = ("name", "key_prefix", "is_active", "created_at", "last_used_at", "revoked_at")
+    list_filter = ("is_active",)
+    readonly_fields = ("name", "key_prefix", "allowed_ips", "is_active", "created_at", "last_used_at", "revoked_at")
+
+
+@admin.register(WorkerHeartbeat)
+class WorkerHeartbeatAdmin(ReadOnlyOperatorAdmin):
+    list_display = ("worker_id", "hostname", "version", "started_at", "last_seen_at")
+    readonly_fields = list_display
+
+
+@admin.register(GatewayState)
+class GatewayStateAdmin(ReadOnlyOperatorAdmin):
+    list_display = ("key", "updated_at")
+    readonly_fields = ("key", "value", "updated_at")
+    actions = ("clear_circuit",)
+
+    @admin.action(description="Clear circuit / auth pause (select the circuit row)", permissions=["operate"])
+    def clear_circuit(self, request, queryset):
+        rows = [(row.key, row.key) for row in queryset.filter(key="circuit")]
+        if not rows:
+            self.message_user(request, "Select the circuit row.", messages.ERROR)
+            return None
+        actor = request.user.get_username()
+        return run_operator_action(
+            request,
+            self,
+            "clear_circuit",
+            rows,
+            reverse("admin:primero_gatewaystate_changelist"),
+            lambda _id, data: ops.clear_circuit(actor, data["reason_code"]),
+        )

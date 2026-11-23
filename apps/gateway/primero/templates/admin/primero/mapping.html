@@ -1,0 +1,76 @@
+{% extends "admin/base_site.html" %}
+
+{% block extrastyle %}{{ block.super }}
+<style>
+  .gw-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+  .gw-panel { border: 1px solid var(--hairline-color); border-radius: 6px; padding: 12px 16px; }
+  .gw-panel h2 { margin-top: 0; }
+  .gw-wide { grid-column: 1 / -1; }
+  .gw-panel table { width: 100%; }
+  .gw-ok { color: #15803d; font-weight: 600; }
+  .gw-bad { color: #b91c1c; font-weight: 600; }
+  .gw-muted { color: #6b7280; }
+</style>
+{% endblock %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs"><a href="{% url 'admin:index' %}">Home</a> &rsaquo; <a href="{% url 'primero-admin-status' %}">Gateway status</a> &rsaquo; Mapping</div>
+{% endblock %}
+
+{% block content %}
+<p>Read-only. Mapping changes are reviewed and deployed as files; nothing here edits them.</p>
+<div class="gw-grid">
+  <div class="gw-panel">
+    <h2>Active mapping</h2>
+    <table>
+      <tr><td>File</td><td>{{ file }}</td></tr>
+      {% if ok %}
+      <tr><td>Version</td><td>{{ version }}</td></tr>
+      <tr><td>Hash</td><td><code>{{ hash }}</code></td></tr>
+      <tr><td>Approved rows</td><td class="gw-ok">{{ approved_count }}</td></tr>
+      <tr><td>Unapproved rows</td><td class="{% if unapproved_count %}gw-bad{% else %}gw-ok{% endif %}">{{ unapproved_count }}</td></tr>
+      {% else %}
+      <tr><td>Validation</td><td class="gw-bad">failed</td></tr>
+      <tr><td colspan="2"><code>{{ error }}</code></td></tr>
+      {% endif %}
+    </table>
+  </div>
+
+  {% if ok %}
+  <div class="gw-panel">
+    <h2>Approval</h2>
+    <table>
+      {% for key, value in approval.items %}<tr><td>{{ key }}</td><td>{{ value }}</td></tr>
+      {% empty %}<tr><td class="gw-bad">No approval recorded</td></tr>{% endfor %}
+    </table>
+  </div>
+
+  <div class="gw-panel gw-wide">
+    <h2>Services</h2>
+    <table>
+      <thead><tr><th>Code</th><th>Label</th><th>Service type</th><th>Recipient</th><th>Active</th></tr></thead>
+      {% for s in services %}
+      <tr><td><code>{{ s.code }}</code></td><td>{{ s.label }}</td><td>{{ s.service_type }}</td>
+        <td>{{ s.recipient|default:"none" }}</td>
+        <td class="{% if s.active %}gw-ok{% else %}gw-muted{% endif %}">{% if s.active %}yes{% else %}no{% endif %}</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+
+  {% for table in tables %}
+  <div class="gw-panel gw-wide">
+    <h2>Lookup: {{ table.name }}</h2>
+    <p class="gw-muted">Live label status comes from the last drift check{% if drift %} ({{ drift.checked_at }}){% endif %}{% if not drift_current %}; none is current for this mapping version{% endif %}.</p>
+    <table>
+      <thead><tr><th>OPENCHS code</th><th>OPENCHS label</th><th>Primero ID</th><th>Expected label</th><th>Approved</th><th>Live label status</th></tr></thead>
+      {% for r in table.rows %}
+      <tr><td><code>{{ r.code }}</code></td><td>{{ r.label }}</td><td>{{ r.primero_id|default:"unmapped" }}</td><td>{{ r.expected_label }}</td>
+        <td class="{% if r.approved %}gw-ok{% else %}gw-bad{% endif %}">{% if r.approved %}yes{% else %}no{% endif %}</td>
+        <td class="{% if r.live_bad %}gw-bad{% else %}gw-muted{% endif %}">{{ r.live }}</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+  {% endfor %}
+  {% endif %}
+</div>
+{% endblock %}

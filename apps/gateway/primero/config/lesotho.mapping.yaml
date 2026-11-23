@@ -1,0 +1,88 @@
+# Business mapping for Lesotho Primero CPIMS+ (System Design Document, sections 8.3, 8.4 and 12.3).
+#
+# No secrets in this file. Field IDs below were observed on the Lesotho demo instance and
+# must be confirmed on the integration account (#36, #38). Code-table rows stay
+# `approved: false` until the Ministry approval is recorded under `approval`; unapproved
+# rows are treated as unmapped, so nothing is sent on a guess. Services stay inactive
+# until their recipient user is agreed.
+version: "lesotho-0.1.0"
+approval: {ministry_reference: null, approved_on: null, approved_by: null}
+module_id: primeromodule-cp
+reference_target: other_org_reference_no
+# OPENCHS stores 0 in unset ID, age and date-of-birth fields: treated as not recorded.
+unset_values: ["0"]
+
+profiles:
+  # Lesotho forms require name_first, name_last, sex and age (section 8.4.4).
+  standard:  {required: [name_first, name_last, sex, age, protection_concerns]}
+  emergency: {required: [name_first, sex]}
+
+case_rules:
+  - {target: name_first,  source: "case.clients[0].contact_fullname", transform: split_name.first}
+  - {target: name_middle, source: "case.clients[0].contact_fullname", transform: split_name.middle}
+  - {target: name_last,   source: "case.clients[0].contact_fullname", transform: split_name.last}
+  - {target: sex,         source: "case.clients[0].contact_sex_id",   transform: "lookup:sex"}
+  - {target: age,         source: "case.clients[0].contact_age",      transform: age_from_value}
+  - {target: estimated,   source: "case.clients[0].contact_age",      transform: "constant:true"}
+  - {target: date_of_birth, source: "case.clients[0].contact_dob",    transform: epoch_or_iso_to_date}
+  - {target: location_current, source: "case.clients[0].contact_location_id_2", transform: "lookup:location"}
+  - {target: protection_concerns, source: case.cat_id_1, transform: "multi_lookup:protection_concern"}
+  - {target: other_org_reference_no, source: case.id, transform: trim}
+  # Targets still to be agreed with the Ministry (section 8.4.4). While empty, a referral
+  # carrying a value is rejected with `config_missing_target`.
+  - {target: null, source: case.narrative,  transform: "note_entry:Helpline report"}
+  - {target: null, source: referral.abr_id, transform: digits_only}
+
+lookups:
+  # Each table is either an inline dict or a path to a CSV worksheet (relative to this file).
+  # CSV columns: openchs_code, openchs_label (for humans), primero_id, expected_label, approved.
+  # A row with a blank primero_id is a known code that is still unmapped: a referral
+  # carrying it is held. Edit the CSV and the gateway reloads it with no restart; check it
+  # with `python manage.py primero_mapping check`. Nothing is approved until the Ministry
+  # signs off (`approved` stays no).
+  #
+  # OPENCHS "Gender" codes (root 120) -> Primero lookup-gender (male, female, other).
+  # Unmapped, so a referral carrying them is held: 361947 "Hermaphrodites" (decision
+  # needed: Primero "other"?) and 361948 "Unknown" (treat as not recorded?).
+  sex: lesotho/sex.csv
+  # Lesotho relabelled the stock protection-concern IDs (for example `neglect` is shown
+  # as "Mental Health Issues"). Rows map OPENCHS category IDs to Primero IDs and record
+  # the label the Ministry sees; the drift check refuses to send if it changes. The sheet
+  # lists the level-2 categories (Abuse, Counseling, Information Inquiry) for review in one place.
+  protection_concern: lesotho/protection_concern.csv
+  location: {}
+
+# OPENCHS "Ministry service" codes. They follow Primero's stock service-type IDs; confirm
+# each against Lesotho's lookup-service-type and agree a recipient before activating.
+services:
+  child_protection_service: {label: Child protection, service_type: child_protection_service,
+                             transitioned_to: null, active: false}
+  psychosocial_service:     {label: Psychosocial support, service_type: psychosocial_service,
+                             transitioned_to: null, active: false}
+  health_medical_service:   {label: Health and medical care, service_type: health_medical_service,
+                             transitioned_to: null, active: false}
+  family_tracing_service:   {label: Family tracing and reunification, service_type: family_tracing_service,
+                             transitioned_to: null, active: false}
+  legal_assistance_service: {label: Legal assistance, service_type: legal_assistance_service,
+                             transitioned_to: null, active: false}
+
+referral:
+  notes_template: "Referred by Child Helpline 116 (ref {referral_ref})"
+
+consent:
+  services_target: consent_for_services
+  disclosure_target: disclosure_other_orgs
+  basis_target: legitimate_basis
+
+update_types:
+  supplementary_information: {enabled: true}
+  complete_partial: {enabled: true}
+  correction: {enabled: true, requires_reason: true}
+  re_referral: {enabled: true, requires_reason: true}
+
+protected_targets: [status, workflow, owned_by, assigned_user_names, approval_status_case_plan,
+                    approval_status_closure, referred_users, transferred_to_users]
+never_send: [plan, case_plan, recordings, attachments, photos, documents, file_links, token]
+
+retry: {intervals_minutes: [1, 5, 30, 120]}
+flags: {supporting_material_indicator: false}
