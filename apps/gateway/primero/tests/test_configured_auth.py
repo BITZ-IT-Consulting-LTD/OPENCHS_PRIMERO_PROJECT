@@ -455,3 +455,111 @@ def test_primero_does_not_return_reflected_bearer_values(policy, monkeypatch):
         client.get_forms()
     assert exc.value.code is None
     assert exc.value.field == "/sex"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_missing_destination_secret_does_not_stop_legacy_delivery(policy, settings, monkeypatch, make_client):
+    from django.core.checks import ERROR
+    from rest_framework.test import APIClient
+
+    from primero.models import Alert, Operation
+    from primero.worker.loop import Worker
+
+    from .factories import create_client_key, referral_body
+
+    destination = Destination.objects.create(
+        code="missing-secret",
+        name="Synthetic unavailable",
+        connector_type="rest",
+        enabled=True,
+        environment=settings.PRIMERO["ENVIRONMENT"],
+        connection={"base_url": BASE, "create_path": "/records", "auth_mode": "bearer", "secret_env": ENV_KEY},
+    )
+    monkeypatch.delenv(ENV_KEY)
+    issues = [item for item in run_checks(databases=["default"]) if item.id == "primero.E013"]
+    assert issues and all(item.level < ERROR for item in issues)
+    key = create_client_key("legacy-auth-check")
+    response = APIClient().post(
+        "/api/primero/v1/referrals",
+        referral_body(),
+        format="json",
+        HTTP_AUTHORIZATION=f"Bearer {key}",
+        HTTP_IDEMPOTENCY_KEY="missing-config-test",
+    )
+    assert response.status_code == 202, response.json()
+    assert Worker(client=make_client()).tick() == 1
+    assert Operation.objects.get(pk=response.json()["operation_id"]).status == "delivered"
+    assert Alert.objects.filter(dedup_key=f"destination_configuration@{destination.pk}", resolved_at=None).exists()
+
+
+def test_primero_idp_uses_independent_trust_and_opt_in_certificate(policy, settings, monkeypatch, tmp_path):
+    mock = MockDestination()
+    calls = []
+
+    def request(session, method, url, **kwargs):
+        calls.append((url, session.cert, kwargs["verify"]))
+        return mock.request(method, url, **kwargs)
+
+    monkeypatch.setattr(requests.Session, "request", request)
+    ca = tmp_path / "separate-token-ca.pem"
+    cert = tmp_path / "client.pem"
+    key = tmp_path / "client.key"
+    for item in (ca, cert, key):
+        item.touch()
+    monkeypatch.setenv(CERT_ENV, str(cert))
+    monkeypatch.setenv(PRIVATE_KEY_ENV, str(key))
+    arguments = {
+        "auth_mode": "idp",
+        "token_url": TOKEN_URL,
+        "client_id_env": ENV_USER,
+        "client_secret_env": ENV_KEY,
+        "ca_bundle": str(tmp_path / "resource-ca.pem"),
+        "client_cert_env": CERT_ENV,
+        "client_key_env": PRIVATE_KEY_ENV,
+    }
+    PrimeroConfig(BASE, **arguments).make_client().get_forms()
+    assert calls[0] == (TOKEN_URL, None, True)
+    assert calls[1][1:] == ((str(cert), str(key)), arguments["ca_bundle"])
+    with pytest.raises(ValueError, match="absolute token CA"):
+        PrimeroConfig(BASE, token_ca_bundle="ca.pem", **arguments).validate()
+    with pytest.raises(ValueError, match="assigned to this host"):
+        PrimeroConfig(BASE, token_client_certificate=True, **arguments).validate()
+    settings.GATEWAY_OUTBOUND_CREDENTIAL_BINDINGS |= frozenset(
+        {("issuer.test", CERT_ENV), ("issuer.test", PRIVATE_KEY_ENV)}
+    )
+    PrimeroConfig(BASE, token_ca_bundle=str(ca), token_client_certificate=True, **arguments).make_client().get_forms()
+    assert calls[2] == (TOKEN_URL, (str(cert), str(key)), str(ca))
+
+
+def test_env_idp_does_not_follow_token_redirect():
+    from primero.connectors.auth import BearerAuth
+
+    paths = []
+
+    class Redirect(BaseHTTPRequestHandler):
+        def do_POST(self):
+            paths.append(self.path)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(307)
+            self.send_header("Location", "/other")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Redirect) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with pytest.raises(errors.AuthError) as exc:
+                BearerAuth(
+                    token_url=f"http://127.0.0.1:{server.server_port}/token",
+                    client_id="synthetic",
+                    client_secret=secrets.token_urlsafe(24),
+                ).headers()
+            assert exc.value.http_status == 307
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)
+    assert paths == ["/token"]

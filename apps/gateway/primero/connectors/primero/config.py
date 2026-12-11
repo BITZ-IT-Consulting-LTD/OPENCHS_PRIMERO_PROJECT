@@ -25,6 +25,8 @@ class PrimeroConfig:
     username_env: str = ""
     secret_env: str = ""
     token_url: str = ""
+    token_ca_bundle: str = ""
+    token_client_certificate: bool = False
     client_id_env: str = ""
     client_secret_env: str = ""
     scope: str = ""
@@ -40,13 +42,31 @@ class PrimeroConfig:
         endpoint_policy()
         if self.auth_mode not in ("basic", "session", "bearer", "idp"):
             raise ValueError("Use Basic, session, bearer or IdP authentication.")
+        if type(self.token_client_certificate) is not bool:
+            raise ValueError("Choose whether the token host needs a client certificate.")
         if self.auth_mode == "idp":
             if self.username_env or self.secret_env or not safe_text(self.scope, 256):
                 raise ValueError("Use the IdP credential names for IdP authentication.")
             validate_origin(self.token_url, resolve=resolve)
             validate_credential_bindings(self.token_url, self.client_id_env, self.client_secret_env)
+            if self.token_ca_bundle and (
+                not isinstance(self.token_ca_bundle, str) or not os.path.isabs(self.token_ca_bundle)
+            ):
+                raise ValueError("Use an absolute token CA bundle path.")
+            if self.token_client_certificate:
+                names = certificate_names(self.client_cert_env, self.client_key_env)
+                if not names:
+                    raise ValueError("Configure the client TLS pair before using it on the token host.")
+                validate_credential_bindings(self.token_url, *names)
         else:
-            if self.token_url or self.client_id_env or self.client_secret_env or self.scope:
+            if (
+                self.token_url
+                or self.client_id_env
+                or self.client_secret_env
+                or self.scope
+                or self.token_ca_bundle
+                or self.token_client_certificate
+            ):
                 raise ValueError("Set IdP options only for IdP authentication.")
             if self.auth_mode == "bearer" and self.username_env:
                 raise ValueError("Bearer authentication uses a token only.")
@@ -104,13 +124,15 @@ class PrimeroConfig:
         }
         if self.auth_mode == "idp":
             token_session = configure_session(requests.Session())
+            if self.token_client_certificate:
+                token_session.cert = cert
             auth.update(
                 IDP_TOKEN_URL=self.token_url,
                 IDP_CLIENT_ID=os.environ[self.client_id_env],
                 IDP_CLIENT_SECRET=os.environ[self.client_secret_env],
                 IDP_SCOPE=self.scope,
                 IDP_POST=token_session.post,
-                CA_BUNDLE=self.ca_bundle or True,
+                CA_BUNDLE=self.token_ca_bundle or True,
                 AUTH_PAUSE_SECONDS=settings.PRIMERO["AUTH_PAUSE_SECONDS"],
             )
         return PrimeroClient(http, build_authenticator(http, auth), module_id=self.module_id)

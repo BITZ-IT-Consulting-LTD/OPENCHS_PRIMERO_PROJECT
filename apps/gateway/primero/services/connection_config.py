@@ -266,6 +266,7 @@ def approve(change_id, user):
         )
         if not reference.enabled:
             resolve_alert(f"reference_drift:{reference.pk}")
+            resolve_alert(f"reference_configuration:{reference.pk}")
     else:
         clean = route_values(data, lock=True)
         route = Route.objects.select_for_update().filter(source=clean["source"], code=clean["code"]).first()

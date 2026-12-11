@@ -222,13 +222,11 @@ class BearerAuth(Authenticator):
             raise self._refused("idp_not_configured")
         data, _ = oauth_request(self._id, self._secret, "client_secret_post", scope=self._scope)
         try:
-            options = {"data": data, "timeout": (5, 30), "verify": self._verify}
-            if self._post:
-                with self._post(self._url, allow_redirects=False, stream=True, **options) as response:
-                    payload = _token_json(response) if response.status_code == 200 else {}
-            else:
-                response = requests.post(self._url, **options)
-                payload = response.json() if response.status_code == 200 else {}
+            post = self._post or requests.post
+            with post(
+                self._url, data=data, timeout=(5, 30), verify=self._verify, allow_redirects=False, stream=True
+            ) as response:
+                payload = _token_json(response) if response.status_code == 200 else {}
         except (requests.RequestException, ValueError):
             raise errors.ConnectFailed("idp_unreachable") from None
         token = payload.get("access_token") if isinstance(payload, dict) else None

@@ -98,6 +98,7 @@ class Command(BaseCommand):
                 connection.enabled = False
                 connection.save(update_fields=["enabled"])
                 resolve_alert(f"reference_drift:{connection.pk}")
+                resolve_alert(f"reference_configuration:{connection.pk}")
             record(
                 "reference_connection",
                 "operator",

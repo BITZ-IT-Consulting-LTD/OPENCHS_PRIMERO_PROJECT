@@ -1,6 +1,7 @@
 """Authenticator selection and the identity-provider token lifecycle (System Design Document, section 7)."""
 
 import base64
+import json
 
 import pytest
 import requests
@@ -26,10 +27,14 @@ class FakeResponse:
         self._payload = payload
         self._json_error = json_error
 
-    def json(self):
-        if self._json_error:
-            raise ValueError("not json")
-        return self._payload
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+    def iter_content(self, size):
+        yield b"invalid json" if self._json_error else json.dumps(self._payload).encode()
 
 
 class FakePost:
@@ -182,6 +187,7 @@ def test_fetch_success_uses_expires_in(post, clock):
     assert kwargs["data"] == {"grant_type": "client_credentials", "client_id": "cid", "client_secret": "csecret"}
     assert kwargs["timeout"] == (5, 30)
     assert kwargs["verify"] is True
+    assert kwargs["allow_redirects"] is False and kwargs["stream"] is True
 
 
 def test_fetch_success_without_expires_in_uses_the_default_lifetime(post, clock):

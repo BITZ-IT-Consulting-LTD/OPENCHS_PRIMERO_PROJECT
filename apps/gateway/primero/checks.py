@@ -5,7 +5,7 @@ problem is an Error, so Django stops. Values are never printed, only the setting
 """
 
 from django.conf import settings
-from django.core.checks import Error, Tags, register
+from django.core.checks import Error, Tags, Warning, register
 
 
 @register(deploy=False)
@@ -116,11 +116,11 @@ def outbound_connection_configuration(app_configs, databases=None, **kwargs):
                 try:
                     missing = configured_destination(destination).missing_secrets()
                 except ValidationError:
-                    problems.append(Error("An enabled destination has invalid outbound settings.", id="primero.E013"))
+                    problems.append(Warning("An enabled destination has invalid outbound settings.", id="primero.E013"))
                 else:
                     if missing:
                         problems.append(
-                            Error(
+                            Warning(
                                 f"Destination credential variable is not set: {', '.join(missing)}.", id="primero.E013"
                             )
                         )
@@ -133,12 +133,14 @@ def outbound_connection_configuration(app_configs, databases=None, **kwargs):
                     missing = missing_env(config.auth_env_names())
                 except ReferenceError:
                     problems.append(
-                        Error("An enabled reference connection has invalid outbound settings.", id="primero.E013")
+                        Warning("An enabled reference connection has invalid outbound settings.", id="primero.E013")
                     )
                 else:
                     if missing:
                         problems.append(
-                            Error(f"Reference credential variable is not set: {', '.join(missing)}.", id="primero.E013")
+                            Warning(
+                                f"Reference credential variable is not set: {', '.join(missing)}.", id="primero.E013"
+                            )
                         )
     return problems
 

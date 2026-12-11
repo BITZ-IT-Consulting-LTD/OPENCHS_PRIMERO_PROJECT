@@ -182,7 +182,13 @@ def test_reference_connection(connection):
 
 
 def refresh(connection):
-    rows = fetch_tree(connection.source_id, connection.root, configured=connection)
+    configuration_alert = f"reference_configuration:{connection.pk}"
+    try:
+        rows = fetch_tree(connection.source_id, connection.root, configured=connection)
+    except ReferenceError:
+        raise_alert("reference_configuration", configuration_alert)
+        raise
+    resolve_alert(configuration_alert)
     with transaction.atomic():
         # Ignore a response for a connection edited or disabled while the fetch was in flight.
         current = (
