@@ -129,10 +129,8 @@ def test_safeguarding_is_identical_before_mock_delivery(settings, tmp_path, kind
     source, _ = add_source(kind + "-source")
     values = proposal(settings)
     if kind == "primero":
-        values.update(code="primero-lesotho", connector_type="primero", connection={})
-        route = add_route(source, "health_medical_service", Destination.objects.create(**values))
-    else:
-        route = add_route(source, "health_medical_service", Destination.objects.create(**values))
+        values.update(code="primero-safeguard-test", connector_type="primero", connection={})
+    route = add_route(source, "health_medical_service", Destination.objects.create(**values))
     route.operation_types = [OperationType.CREATE_REFERRAL, OperationType.SEND_UPDATE]
     route.save(update_fields=["operation_types"])
     activation.activate(mapping_file(settings, tmp_path, "consent-test"), by="synthetic", route_id=route.pk)

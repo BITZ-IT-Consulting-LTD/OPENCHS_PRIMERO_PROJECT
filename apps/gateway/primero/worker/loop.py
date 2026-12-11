@@ -19,10 +19,13 @@ from django.conf import settings
 from django.db import close_old_connections
 from django.utils import timezone
 
+from primero.alerts import raise_alert
+from primero.callbacks.transport import UnsafeTarget
 from primero.connectors import connector_for
 from primero.connectors.base import Connector
+from primero.connectors.errors import ConnectorError
 from primero.connectors.primero.client import PrimeroClient
-from primero.destinations import LEGACY_DESTINATION
+from primero.destinations import LEGACY_DESTINATION, destination_key
 from primero.mapping import drift
 from primero.mapping.config import MappingConfigError, get_mapping
 from primero.models import Destination, WorkerHeartbeat
@@ -97,12 +100,18 @@ class Worker:
             if cached and cached[0] == config:
                 connector = cached[1]
             else:
-                options = (
-                    {"client": config.make_client()}
-                    if destination.connector_type == "primero"
-                    else {"config": config, "route_key": destination.pk}
-                )
-                connector = connector_for(destination.connector_type, **options)
+                try:
+                    options = (
+                        {"client": config.make_client()}
+                        if destination.connector_type == "primero"
+                        else {"config": config, "route_key": destination.pk}
+                    )
+                    connector = connector_for(destination.connector_type, **options)
+                except (ConnectorError, KeyError, OSError, UnsafeTarget, ValueError):
+                    raise_alert(
+                        "destination_configuration", destination_key("destination_configuration", destination.pk)
+                    )
+                    continue
             current_connectors[destination.pk] = config, connector
             processed += self._deliver_to(connector, cfg, destination.pk, (), destination=destination, config=config)
         self._configured_connectors = current_connectors

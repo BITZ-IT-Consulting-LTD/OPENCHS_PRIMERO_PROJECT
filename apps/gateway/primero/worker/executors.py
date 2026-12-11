@@ -19,6 +19,7 @@ from django.db import transaction
 from django.db.models.functions import Now
 
 from primero.alerts import raise_alert
+from primero.api.errors import ApiError
 from primero.audit.writer import record
 from primero.connectors import errors as e
 from primero.connectors.base import Connector, NeedsAction
@@ -36,6 +37,7 @@ from primero.enums import (
 from primero.mapping import activation, drift
 from primero.mapping.config import MappingConfig, MappingConfigError
 from primero.models import Attempt, Operation, Route
+from primero.services.routes import checked_profile
 from primero.services.submission import consent_blocks_updates
 
 from . import circuit
@@ -411,6 +413,13 @@ class OperationExecutor:
         an operator instead; it is never referred. Delivered data is never recalled.
         """
         op.referral.refresh_from_db()
+        if op.routing_scope:
+            try:
+                profile = checked_profile(op.referral.route)
+            except ApiError:
+                raise NeedsAction(NeedsActionCode.VALIDATION, "route_configuration") from None
+            if op.referral.lawful_basis == "vital_interests" and not profile.allow_vital_interests:
+                raise NeedsAction(NeedsActionCode.VALIDATION, "vital_interests_not_allowed")
         if not consent_blocks_updates(op.referral):
             return
         if op.type == OperationType.CREATE_REFERRAL:

@@ -32,7 +32,7 @@ from primero.enums import (
 )
 from primero.identifiers import new_referral_ref
 from primero.mapping.config import MappingConfig, MappingConfigError, get_mapping
-from primero.mapping.engine import Issue, build_create, build_update, consent_issues
+from primero.mapping.engine import Issue, build_create, build_update
 from primero.models import ClientCredential, ConsentRecord, Operation, Referral
 
 from .queries import consent_body, get_referral, intake_body
@@ -45,6 +45,7 @@ from .routes import (
     route_connector,
     route_mapping,
 )
+from .safeguarding import create_issues, decision_issues, update_issues
 
 log = logging.getLogger("primero.submission")
 
@@ -103,23 +104,18 @@ def confirm_profile(route, expected_profile):
 
 def prepare_create(body, cfg, referral_ref, *, route=None, trace=False):
     profile = checked_profile(route)
-    result = build_create(body, cfg, referral_ref, trace=trace, rest=is_rest(route))
-    consent = body["referral"].get("consent")
-    if profile.consent_required and not consent:
-        issue = Issue("referral.consent", "required")
-        if issue not in result.issues:
-            result.issues.append(issue)
-    if consent and consent["lawful_basis"] == "vital_interests" and not profile.allow_vital_interests:
-        result.issues.append(Issue("referral.consent.lawful_basis", "vital_interests_not_allowed"))
-    return result
+    issues = create_issues(
+        body["referral"].get("consent"),
+        required=profile.consent_required,
+        allow_vital_interests=profile.allow_vital_interests,
+    )
+    return build_create(body, cfg, referral_ref, trace=trace, rest=is_rest(route), safeguarding=issues)
 
 
 def prepare_update(body, cfg, *, route=None, trace=False):
     profile = checked_profile(route)
-    result = build_update(body, cfg, trace=trace, rest=is_rest(route))
-    if body.get("consent", {}).get("lawful_basis") == "vital_interests" and not profile.allow_vital_interests:
-        result.issues.append(Issue("consent.lawful_basis", "vital_interests_not_allowed"))
-    return result
+    issues = update_issues(body.get("consent"), allow_vital_interests=profile.allow_vital_interests)
+    return build_update(body, cfg, trace=trace, rest=is_rest(route), safeguarding=issues)
 
 
 def _nfc(value) -> str:
@@ -358,7 +354,6 @@ def submit_update(client: ClientCredential, referral_ref: str, idempotency_key: 
     elif update.get("route_code"):
         raise ApiError(422, "service_inactive", [{"path": "update.route_code", "code": "inactive"}])
     cfg = route_mapping(route) if route else active_mapping()
-    connector = route_connector(route)
     agent = update["initiated_by"]
     result = prepare_update(body, cfg, route=route)
     if not result.ok:
@@ -371,6 +366,7 @@ def submit_update(client: ClientCredential, referral_ref: str, idempotency_key: 
         )
         raise ApiError(422, "validation_failed", [issue.as_dict() for issue in result.issues])
 
+    connector = route_connector(route)
     operation_id = uuid.uuid4()
     ciphertext, key_id = _encrypt(result.payload_bundle, operation_id, referral.primero_case_uuid)
     try:
@@ -488,11 +484,9 @@ def record_consent(client: ClientCredential, referral_ref: str, idempotency_key:
         "lawful_basis": body["lawful_basis"],
         "supervisor_authorised_by": body.get("supervisor_authorised_by"),
     }
-    issues = consent_issues(shape, "consent", on_update=True)
-    if shape["lawful_basis"] == "vital_interests" and not checked_profile(referral.route).allow_vital_interests:
-        issues.append(Issue("consent.lawful_basis", "vital_interests_not_allowed"))
+    issues = decision_issues(shape, allow_vital_interests=checked_profile(referral.route).allow_vital_interests)
     if issues:
-        raise ApiError(422, "validation_failed", [issue.as_dict() for issue in issues])
+        raise ApiError(422, "validation_failed", [Issue(*issue).as_dict() for issue in issues])
     authorised_by = (body.get("supervisor_authorised_by") or "").strip()
     if body["lawful_basis"] != "vital_interests":
         authorised_by = ""

@@ -874,7 +874,11 @@ Native Primero issues **no token**: `POST /api/v2/tokens` answers `{id, user_nam
 - the login itself is protected, and 401 (no valid session) is answered before the CSRF check, so the cookie comes from the public `GET /api/v2/primero` (`skip_before_action :authenticate_user!`, `primero_controller.rb:5`), which also starts the session;
 - Devise discards the session's token at login (`clean_up_csrf_token_on_authentication`, `devise.rb:96-100`), so the cookie held from before the login is stale: a second `GET /primero` after the login fetches a valid one. Every later response refreshes the cookie in the jar, and the header is built from the jar on each request. With protection off no cookie is set and no header is sent.
 
-Configured Primero destinations use `basic`, `session`, `bearer` or `idp`. IdP takes `token_url`, `client_id_env`, `client_secret_env` and optional `scope`. The approved token host is bound to both variable names. Configured and environment-based IdP use the same `BearerAuth` and its at-most-once re-authentication on 401. The worker retains the authenticated connector while its approved settings match. Optional client TLS uses a certificate and key on resource requests. Server verification and TLS 1.2 or newer apply.
+Configured Primero destinations use `basic`, `session`, `bearer` or `idp`. IdP takes `token_url`, `client_id_env`, `client_secret_env` and optional `scope`. The approved token host is bound to both variable names. Configured and environment-based IdP use the same `BearerAuth` and its at-most-once re-authentication on 401. The worker retains the authenticated connector while its approved settings match. Optional client TLS uses a certificate and key on resource requests. The issuer uses the system trust store
+unless the proposal sets its own absolute `token_ca_bundle`. The issuer receives the client certificate only
+when `token_client_certificate` is enabled and both environment names are bound to that issuer as well as the
+resource host. Both token fetch paths refuse redirects and bound the size of the token response. Server verification
+and TLS 1.2 or newer apply.
 
 Rules that hold in every mode:
 - **`DELETE /tokens` is never called** (not even on shutdown): upstream's `expire_other_user_sessions` then expires every other session of that user, logging out all other gateway processes. `client.logout()` is a no-op.
@@ -922,11 +926,13 @@ Body: `{"errors": [{"status": 422, "resource": "/api/v2/cases", "detail": [...],
 
 The worker uses the connector registry in `primero/connectors/`. A connector owns its ordered steps, transport, discovery and read-back. The worker still owns the queue, consent checks, leases, encrypted bundles, audit and disposition of errors. Primero's existing API v2 client and step logic move under `primero/connectors/primero/`. The configured Lesotho path keeps its existing environment settings, outbound request sequence and request bytes.
 
-REST sends a mapped `body` with a deterministic record ID on create and a stable operation idempotency header. An uncertain write runs the configured record lookup before any resend. A found update is delivered only when read-back confirms its fields. A missing lookup or an ambiguous update is held for an operator. The status poller and legacy repair commands remain scoped to Lesotho.
+REST sends a mapped `body` with a deterministic record ID on create and a stable operation idempotency header. An uncertain write runs the configured record lookup before any resend. A found update is delivered only when read-back confirms its fields. A missing lookup or an ambiguous update is held for an operator. Legacy repair commands stay scoped to Lesotho. REST read-back is opt-in per destination (§8.12).
 
 A REST destination proposal can carry a standalone JSON Schema, an OpenAPI 3 document, or a synthetic request body as a file. The gateway extracts top-level field types, required and read-only flags, and scalar enums. For OpenAPI it selects the configured create or update operation and its `application/json` request schema, following only local references. Standalone schemas and sample inference describe create. The gateway keeps the extracted metadata in the approved destination configuration and discards uploaded documents and example values. Discovery uses this metadata without contacting the destination.
 
-The worker filters claims, circuits, outages and recovery drains by destination. Configured destinations require an approved route for the source and operation type. Django admin connection proposals validate the HTTPS host, DNS address policy, timeouts and credential names. Production approval requires a second person. Each configured credential name must be bound to the host that receives it. REST OAuth account credentials are bound to the token endpoint host. HTTPS transports use TLS 1.2 or newer, verify certificates, refuse redirects and connect to a checked DNS address. Authenticated configured destinations without the required bindings are unavailable until the deployment operator sets them.
+The worker filters claims, circuits, outages and recovery drains by destination. Configured destinations require an approved route for the source and operation type. Django admin connection proposals validate the HTTPS host, DNS address policy, timeouts and credential names. Production approval requires a second person. Each configured credential name must be bound to the host that receives it. REST OAuth account credentials are bound to the token endpoint host. HTTPS transports use TLS 1.2 or newer, verify certificates, refuse redirects and connect to a checked DNS address. Invalid approved configuration or missing credentials disable the affected connection or source route. The
+runtime raises a scoped alert. The startup check `primero.E013` warns about destination and reference credentials.
+Gateway-wide unsafe settings remain startup errors.
 
 ### 8.1 API layer (`api/`)
 
@@ -1307,6 +1313,15 @@ Helpline agents see whether a delivered referral was taken up. The poller reads 
 - **Delivery to OPENCHS:** a change is visible in the `progress` object and `business_status` of the status bodies (§6.3). The trigger of §5.2 writes one `primero_status_event` row with `kind = progress` (the `change` field of the feed item) and, for a client with the callback enabled, one outbox row (§6.4), in the transaction of the update. A read that finds nothing changed writes neither.
 - **Safety:** nothing is read unless the circuit is closed, and a run stops at the first Primero error, so a recovering Primero is not polled (as for the display-ID backfill, §10.6). The run result (counts) is kept in `primero_job_run`.
 - **Mock Primero:** `PUT /mock-primero/api/v2/_progress` with `{"case_id", "referral_status", "case_status"}` sets the status of the gateway's transitions on a case and the case status. It exists for development and tests only.
+
+**REST status read-back.** An approved REST connection opts in with `status_path` containing `{remote_id}`,
+`status_json_path` identifying the returned status, and `status_map` mapping partner strings to
+`not_confirmed`, `awaiting_acceptance`, `accepted`, `rejected`, `completed` or `revoked`. The scheduler
+uses the same interval, batch cap and age window per participating destination and only polls while its
+circuit is closed. The terminal statuses are `rejected`, `completed` and `revoked`. A status missing from
+the response or map becomes `unmapped` and raises a referral-scoped alert. A missing remote record preserves
+the previous status. Only the gateway status and timestamps are stored and sent to the source. Changes use
+the same transactional event and callback path as Primero.
 
 ---
 
@@ -1745,6 +1760,14 @@ REST connections support `none`, `basic`, `bearer`, `api_key`, `oauth` and `hmac
 Configured REST and Primero use `client_cert_env` and `client_key_env` for optional mTLS. Both names are host-bound and their values point to existing absolute local files. The environment-configured Primero can use `PRIMERO_CLIENT_CERT_ENV` and `PRIMERO_CLIENT_KEY_ENV`. The token endpoint does not receive the resource server's client certificate.
 
 To schedule a reference-list refresh, approve the HTTPS host and set a read-only credential in the scheduler environment. A reference connection proposal accepts bearer (default), Basic, API key and OAuth using the REST names above. Configure `primero_refset configure --source NAME --name SET --root ID --base-url URL --secret-env ENV_NAME --refresh-minutes 1440`. The scheduler stores immutable versions and tracks the most recently observed version for that source. A removed code covered by a pinned mapping opens a reference drift alert. Refresh leaves mapping activation under operator approval. Use `primero_refset disable --source NAME --name SET` to stop a connection.
+
+Approved reference proposals default to `reference_format: openchs`. A `json_tree` proposal defines a
+same-origin `fetch_config.path` and optionally `children_path` with `{parent}` and `{root}`. The format
+accepts a flat list or a tree. `items`, `code`, `label` and `parent` are dotted selectors and may
+include array indexes. A bounded `next_link` or `page_parameter` can page through the vocabulary.
+Next links remain on the same HTTPS origin and path. Both formats share host-bound authentication,
+redirect refusal, response size and row limits and immutable versions. Failed authentication or
+invalid vocabulary snapshots raise an alert without replacing a version or affecting other sources.
 
 ### 12.3 Mapping file schema (summary)
 

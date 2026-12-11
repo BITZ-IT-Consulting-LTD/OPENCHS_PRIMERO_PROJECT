@@ -105,10 +105,14 @@ def require_route(route, operation, *, locked=False):
 
 
 def route_mapping(route):
+    alert = f"route_mapping:{route.pk}"
     try:
-        return activation.active_mapping(route.pk)
+        mapping = activation.active_mapping(route.pk)
     except (MappingConfigError, OSError):
+        raise_alert("route_mapping_configuration", alert)
         raise ApiError(503, "not_ready") from None
+    resolve_alert(alert)
+    return mapping
 
 
 def route_connector(route):

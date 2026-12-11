@@ -10,6 +10,8 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 
+from primero.services.safeguarding import create_issues, update_issues
+
 from .config import MappingConfig, MappingConfigError
 from .transforms import InvalidValue, UnmappedValue, apply_transform, clean_text, note_entry
 
@@ -166,7 +168,13 @@ def map_rule(ctx: dict, rule, cfg: MappingConfig, lookup_trace: list[dict] | Non
 
 
 def build_create(
-    body: dict, cfg: MappingConfig, referral_ref: str, *, trace: bool = False, rest: bool = False
+    body: dict,
+    cfg: MappingConfig,
+    referral_ref: str,
+    *,
+    trace: bool = False,
+    rest: bool = False,
+    safeguarding: list[tuple[str, str]] | None = None,
 ) -> MappingResult:
     lookup_trace = [] if trace else None
     referral = body["referral"]
@@ -198,13 +206,11 @@ def build_create(
         if not is_blank(value):
             case_data[rule.target] = value
 
-    if rest:
-        if consent := referral.get("consent"):
-            issues += consent_issues(consent, "referral.consent")
-    elif referral.get("consent"):
-        issues += _consent(referral, cfg, case_data)
-    else:
-        issues.append(Issue("referral.consent", "required"))
+    if safeguarding is None:
+        safeguarding = create_issues(referral.get("consent"), required=not rest)
+    issues.extend(Issue(*issue) for issue in safeguarding)
+    if not rest and referral.get("consent"):
+        _map_consent(referral["consent"], cfg, case_data)
     issues += _age_dob_issues(case_data, {t: source_paths(src)[-1] for t, src in sources.items()})
 
     reported = {issue.path for issue in issues}
@@ -283,31 +289,12 @@ def build_referral_part(referral: dict, service: dict, referral_ref: str, cfg: M
     }
 
 
-def consent_issues(consent: dict, prefix: str, *, on_update: bool = False) -> list[Issue]:
-    """Consent and lawful-basis combinations (v2.9 7.3). Field codes, never values."""
-    status, basis = consent["status"], consent["lawful_basis"]
-    issues = []
-    if basis == "consent" and status != "given" and not on_update:
-        issues.append(Issue(f"{prefix}.status", "consent_not_given"))
-    if basis == "vital_interests":
-        if status == "given":
-            # Vital interests is for when consent is not given; a given consent has basis consent.
-            issues.append(Issue(f"{prefix}.lawful_basis", "vital_interests_requires_no_consent"))
-        if is_blank(consent.get("supervisor_authorised_by")):
-            issues.append(Issue(f"{prefix}.supervisor_authorised_by", "required"))
-    if status == "given" and basis != "consent":
-        issues.append(Issue(f"{prefix}.lawful_basis", "consent_requires_basis_consent"))
-    return list(dict.fromkeys(issues))
-
-
-def _consent(referral: dict, cfg: MappingConfig, case_data: dict) -> list[Issue]:
-    """Consent and lawful basis (section 8.4.3). Applied in code, not configurable."""
-    consent = referral["consent"]
+def _map_consent(consent: dict, cfg: MappingConfig, case_data: dict) -> None:
+    """Map the consent decision to the Primero case fields."""
     given = consent["status"] == "given"
     case_data[cfg.consent["services_target"]] = given
     case_data[cfg.consent["disclosure_target"]] = given
     case_data[cfg.consent["basis_target"]] = [consent["lawful_basis"]]
-    return consent_issues(consent, "referral.consent")
 
 
 def _enforce_never_send(case_data: dict, cfg: MappingConfig) -> None:
@@ -317,22 +304,14 @@ def _enforce_never_send(case_data: dict, cfg: MappingConfig) -> None:
         raise MappingConfigError([f"payload would contain denied field(s): {sorted(leaked)}"])
 
 
-def _update_consent(consent: dict | None) -> list[Issue]:
-    """Consent stated on an update (section 8.6): withdrawn or declined consent stops the update.
-
-    Only a vital-interests basis with a named supervisor can override it, as on create.
-    """
-    if not consent:
-        return []
-    issues = consent_issues(consent, "consent", on_update=True)
-    if consent.get("status") not in ("withdrawn", "declined"):
-        return issues
-    if consent.get("lawful_basis") == "vital_interests" and not is_blank(consent.get("supervisor_authorised_by")):
-        return issues
-    return issues + [Issue("consent.status", "consent_withdrawn")]
-
-
-def build_update(body: dict, cfg: MappingConfig, *, trace: bool = False, rest: bool = False) -> MappingResult:
+def build_update(
+    body: dict,
+    cfg: MappingConfig,
+    *,
+    trace: bool = False,
+    rest: bool = False,
+    safeguarding: list[tuple[str, str]] | None = None,
+) -> MappingResult:
     """Map a Send Update request to a PATCH payload (section 8.6).
 
     Only fields that an approved case rule maps may be sent. Rules that depend on the
@@ -343,7 +322,9 @@ def build_update(body: dict, cfg: MappingConfig, *, trace: bool = False, rest: b
     lookup_trace = [] if trace else None
     update, case = body["update"], body["case"]
     ctx = {"case": case}
-    issues: list[Issue] = _update_consent(body.get("consent"))
+    if safeguarding is None:
+        safeguarding = update_issues(body.get("consent"))
+    issues = [Issue(*issue) for issue in safeguarding]
 
     type_cfg = cfg.update_types.get(update["type"])
     if not type_cfg or not type_cfg["enabled"]:

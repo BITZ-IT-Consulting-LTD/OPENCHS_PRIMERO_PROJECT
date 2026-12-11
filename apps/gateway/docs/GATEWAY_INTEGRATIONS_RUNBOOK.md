@@ -1,6 +1,6 @@
 # Gateway integrations runbook
 
-Use this runbook to onboard an OPENCHS source, add a Primero or REST destination, and verify the route in staging. Run commands from `apps/gateway`. For staging or production, use the deployed Compose files `docker-compose.yml` and `docker-compose.prod.yml` together. Examples use synthetic names and placeholder endpoints.
+Use this runbook to onboard a source system, add a Primero or REST destination, and verify the route in staging. Run commands from `apps/gateway`. For staging or production, use the deployed Compose files `docker-compose.yml` and `docker-compose.prod.yml` together. Examples use synthetic names and placeholder endpoints.
 
 ## 1. Prepare the environment and assign access
 
@@ -62,19 +62,42 @@ An authorised approver selects **Approve selected connection proposals**. Produc
 | --- | --- |
 | Primero | Use `basic` or `session` with `username_env` and `secret_env`, `bearer` with `secret_env`, or `idp` with `token_url`, `client_id_env`, `client_secret_env` and optional `scope`. |
 | REST | Use `none`, `basic` or `bearer` as agreed. API key takes `secret_env`, `api_key_header` and optional `api_key_prefix`. OAuth takes `token_url`, `username_env` and `secret_env` with optional `oauth_scope`, `oauth_audience` and `oauth_client_auth`. HMAC takes `secret_env` and optional `hmac_header`, `hmac_algorithm`, `hmac_template` and `hmac_timestamp_header`. |
-| OPENCHS reference | A reference proposal accepts `bearer`, `basic`, `api_key` or `oauth`. Use read-only credentials and the same field names as REST. |
-| Client TLS | REST and Primero accept `client_cert_env` and `client_key_env` together. Bind both names to the resource host and set their values to mounted absolute file paths. |
+| Source reference | A reference proposal accepts `bearer`, `basic`, `api_key` or `oauth`. Use read-only credentials and the same field names as REST. |
+| Client TLS | REST and Primero accept `client_cert_env` and `client_key_env` together. Bind both names to the resource host and set their values to mounted absolute file paths. A configured Primero IdP has its own optional `token_ca_bundle`. Enable `token_client_certificate` only if the issuer needs the client certificate and both names are also bound to the issuer. |
 
 After approval, select **Test connection** in **Destinations** or **Reference connections**. Confirm each name shows **set**. REST uses the configured health path and authenticates with the approved mode. For OAuth, bind the credentials to the issuer host separately from the resource host.
 
 ## 4. Prepare and activate the mapping
 
-1. In **Mapping workbench**, choose the route and create a draft. A first draft starts from the default mapping as a template. Use **Read destination options** to inspect the Primero fields or the approved REST contract. REST discovery reads the saved metadata offline.
+1. In **Mapping workbench**, choose the route and create a draft. A first Primero draft starts from the default mapping. A first REST draft starts with a REST-only mapping. Use **Read destination options** to inspect the Primero fields or the approved REST contract. REST discovery reads the saved metadata offline.
 2. Use synthetic create and update samples for the route's enabled operations. Map fields and select the allowed source reference-tree versions. Resolve unmapped values, verify the parent inheritance and confirm the value rows with the approval reference.
 3. Preview each enabled operation. Check required fields, anonymised reporter handling, and the absence of protected and never-send fields. Review the diff, submit the draft, and have the mapping approver activate it. Record the route ID, mapping version and hash.
 4. For REST, verify that the previews satisfy the approved required fields, top-level types and enum values. Schema-based previews also flag read-only fields, the reserved generated ID, and undeclared fields on a closed schema. Choose REST enum literals manually. Treat a synthetic sample as a field list and verify its inferred types with the destination team. Repeat the previews after changes to the destination contract.
 
 Intake uses `referral.route_code` or `referral.service_code`. When both are present, use the same route code. Send Update uses the existing referral reference and its route. A supplied update code must match that route. The legacy configuration uses its existing service list and default mapping.
+
+### Adding a non-helpline source
+
+1. Create a routed client key and an approved destination. Approve the route with `envelope_profile:
+   {"name": "generic"}`. Use `referral.source_record_id` and `referral.route_code`. Include
+   `case.source_case_id` if the source has a separate case ID. The older ID field names still work.
+   Add approved identifier and required-field rules when the source contract calls for them.
+2. For a JSON vocabulary, submit a reference proposal with `reference_format: "json_tree"`,
+   `root: ""` for a flat list, and the source's approved read-only credential name. For a synthetic
+   API returning a list in `data.items`, use the following shape for `fetch_config`.
+
+   ```json
+   {"path": "/vocabulary", "items": "data.items", "code": "key", "label": "title", "parent": "parent", "next_link": "next", "page_cap": 10}
+   ```
+
+   For a child endpoint use `children_path` with `{parent}`. A blank `parent` derives parent
+   codes from that traversal. With `page_parameter`, the sequence starts at 1 and ends on an empty
+   page. Choose one pagination method. Test the approved reference connection, refresh it, and
+   pin the resulting version in the route's mapping.
+3. Use [the generic synthetic envelope and sample command](examples/README.md) to preview the
+   mapping. Require consent and record the approved vital-interests policy on the route. A
+   non-Primero route can opt out of collecting consent only under its approved data-sharing
+   agreement. The gateway still guards against delivering withdrawn consent.
 
 ## 5. Verify and record acceptance
 
@@ -106,7 +129,11 @@ Use authorised integration accounts and synthetic records agreed with the stagin
 | Scheduled refresh | Verify a refresh with the read-only staging credential. In a controlled fixture, verify removed mapped codes raise drift and the live mapping stays pinned until an approval. |
 | Recovery | Rehearse route mapping rollback in staging, verify the previous hash on new intake and the original accepted hash on queued operations. Have an operator who did not write the runbook perform this check. |
 
-The status feed and callbacks identify the destination on routed operations. They report gateway delivery state. The optional Primero case progress poll is a separate feature and remains off until authorised.
+The status feed and callbacks identify the destination on routed operations. They report gateway delivery state. The optional Primero case progress poll is off by default. REST progress is also off until approved for the
+destination. Set `status_path` with `{remote_id}`, `status_json_path` and a `status_map`
+from the partner's strings to the gateway's business statuses. An unknown value appears as
+`unmapped` and raises an alert. A scoped configuration alert holds just the affected connection
+or route. Missing connection credentials are startup warnings.
 
 The [gateway security review](GATEWAY_SECURITY_REVIEW.md) lists the code-level checks and the staging controls to verify.
 

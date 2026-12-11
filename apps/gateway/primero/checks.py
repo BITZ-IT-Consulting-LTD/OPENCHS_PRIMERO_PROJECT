@@ -125,9 +125,10 @@ def outbound_connection_configuration(app_configs, databases=None, **kwargs):
                             )
                         )
         if ("primero", "0019_reference_auth_modes") in migrated:
-            for reference in ReferenceConnection.objects.using(alias).filter(
+            references = ReferenceConnection.objects.using(alias).filter(
                 enabled=True, source__is_active=True, source__revoked_at__isnull=True
-            ):
+            )
+            for reference in references.only("base_url", "secret_env", "auth_config"):
                 try:
                     _, config = configured_reference(reference)
                     missing = missing_env(config.auth_env_names())
