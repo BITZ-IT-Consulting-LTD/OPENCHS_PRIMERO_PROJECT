@@ -47,4 +47,7 @@ def test_inheritance_is_pinned_and_child_rules_override(tmp_path):
     rows["*"] = rows["D"]
     path.write_text(yaml.safe_dump(raw))
     assert activation.activate(path, by="editor")["hash"] != active["hash"]
-    assert resolve(activation.active_mapping(), "protection_concern", "B").origin == "fallback"
+    fallback_cfg = activation.active_mapping()
+    assert resolve(fallback_cfg, "protection_concern", "B").origin == "fallback"
+    trace = build_create(case, fallback_cfg, "synthetic", trace=True).lookup_trace
+    assert {"path": "case.cat_id_4", "table": "protection_concern", "origin": "fallback"} in trace

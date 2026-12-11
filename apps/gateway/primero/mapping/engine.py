@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from .config import MappingConfig, MappingConfigError
-from .transforms import InvalidValue, UnmappedValue, apply_transform, note_entry
+from .transforms import InvalidValue, UnmappedValue, apply_transform, clean_text, note_entry
 
 PATH_SEGMENT = re.compile(r"([A-Za-z0-9_]+)(?:\[(\d+)\])?")
 
@@ -32,6 +32,7 @@ class MappingResult:
     subform_ids: dict = field(default_factory=dict)
     # Required targets (standard profile) still missing on a partial referral: names only, never values.
     partial_missing: list[str] = field(default_factory=list)
+    lookup_trace: list[dict] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -116,7 +117,7 @@ def profile_required(cfg: MappingConfig, referral: dict) -> set[str]:
 FALLBACK_CODE = "*"  # a lookup row that takes every code the table has no approved row for
 
 
-def map_rule(ctx: dict, rule, cfg: MappingConfig) -> tuple[str, object]:
+def map_rule(ctx: dict, rule, cfg: MappingConfig, lookup_trace: list[dict] | None = None) -> tuple[str, object]:
     """Map one rule's source; returns (path, value), value None when the source is absent.
 
     For a source with alternatives (`a|b|c`, most specific first), the most specific level
@@ -134,6 +135,15 @@ def map_rule(ctx: dict, rule, cfg: MappingConfig) -> tuple[str, object]:
     name, _, table = rule.transform.partition(":")
     if name in ("lookup", "multi_lookup") and table in cfg.lookup_options:
         path, raw = present[0]
+        if lookup_trace is not None:
+            from .hierarchy import resolve
+
+            values = raw if name == "multi_lookup" and isinstance(raw, list) else [raw]
+            for value in values:
+                code = clean_text(str(value)).strip() if value is not None else ""
+                if code:
+                    resolved = resolve(cfg, table, code)
+                    lookup_trace.append({"path": path, "table": table, "origin": resolved.origin})
         return path, apply_transform(rule.transform, raw, cfg)
     for path, raw in present:
         try:
@@ -143,12 +153,15 @@ def map_rule(ctx: dict, rule, cfg: MappingConfig) -> tuple[str, object]:
     name, _, table = rule.transform.partition(":")
     fallback = cfg.lookups.get(table, {}).get(FALLBACK_CODE) if name in ("lookup", "multi_lookup") else None
     if fallback and fallback.get("approved"):
+        if lookup_trace is not None:
+            lookup_trace.append({"path": present[0][0], "table": table, "origin": "fallback"})
         value = fallback["primero_id"]
         return present[0][0], [value] if name == "multi_lookup" else value
     raise UnmappedValue(present[0][0])
 
 
-def build_create(body: dict, cfg: MappingConfig, referral_ref: str) -> MappingResult:
+def build_create(body: dict, cfg: MappingConfig, referral_ref: str, *, trace: bool = False) -> MappingResult:
+    lookup_trace = [] if trace else None
     referral = body["referral"]
     ctx = {"referral": referral, "case": body["case"]}
     required = profile_required(cfg, referral)
@@ -168,7 +181,7 @@ def build_create(body: dict, cfg: MappingConfig, referral_ref: str) -> MappingRe
             issues.append(Issue(path, "config_missing_target"))
             continue
         try:
-            path, value = map_rule(ctx, rule, cfg)
+            path, value = map_rule(ctx, rule, cfg, lookup_trace)
         except UnmappedValue:
             issues.append(Issue(path, "unmapped_value"))
             continue
@@ -209,7 +222,13 @@ def build_create(body: dict, cfg: MappingConfig, referral_ref: str) -> MappingRe
         "referral": {"data": build_referral_part(referral, service, referral_ref, cfg) if service else None},
         "readback_fields": ["case_id_display"],
     }
-    return MappingResult(payload_bundle=bundle, issues=issues, subform_ids=subform_ids, partial_missing=partial_missing)
+    return MappingResult(
+        payload_bundle=bundle,
+        issues=issues,
+        subform_ids=subform_ids,
+        partial_missing=partial_missing,
+        lookup_trace=lookup_trace or [],
+    )
 
 
 def _age_dob_issues(data: dict, sources: dict[str, str]) -> list[Issue]:
@@ -292,7 +311,7 @@ def _update_consent(consent: dict | None) -> list[Issue]:
     return issues + [Issue("consent.status", "consent_withdrawn")]
 
 
-def build_update(body: dict, cfg: MappingConfig) -> MappingResult:
+def build_update(body: dict, cfg: MappingConfig, *, trace: bool = False) -> MappingResult:
     """Map a Send Update request to a PATCH payload (section 8.6).
 
     Only fields that an approved case rule maps may be sent. Rules that depend on the
@@ -300,6 +319,7 @@ def build_update(body: dict, cfg: MappingConfig) -> MappingResult:
     field are not applicable to updates. Protected and never-send fields are refused
     by name. New note rows get gateway-issued `unique_id`s so a repeated PATCH merges.
     """
+    lookup_trace = [] if trace else None
     update, case = body["update"], body["case"]
     ctx = {"case": case}
     issues: list[Issue] = _update_consent(body.get("consent"))
@@ -340,7 +360,7 @@ def build_update(body: dict, cfg: MappingConfig) -> MappingResult:
             issues.append(Issue(path, "complete_partial_only"))
             continue
         try:
-            path, value = map_rule(ctx, rule, cfg)
+            path, value = map_rule(ctx, rule, cfg, lookup_trace)
         except UnmappedValue:
             issues.append(Issue(path, "unmapped_value"))
             continue
@@ -373,4 +393,9 @@ def build_update(body: dict, cfg: MappingConfig) -> MappingResult:
         # The executor sets these only while empty in Primero (fill, never overwrite).
         "complete_partial_only": sorted(set(data) & identity) if fill_only else [],
     }
-    return MappingResult(payload_bundle=bundle, issues=list(dict.fromkeys(issues)), subform_ids=subform_ids)
+    return MappingResult(
+        payload_bundle=bundle,
+        issues=list(dict.fromkeys(issues)),
+        subform_ids=subform_ids,
+        lookup_trace=lookup_trace or [],
+    )

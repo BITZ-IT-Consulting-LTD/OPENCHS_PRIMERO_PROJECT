@@ -241,8 +241,12 @@ def test_the_due_index_covers_every_claimable_status():
 def test_the_claim_filter_can_use_the_due_index():
     with connection.cursor() as cursor:
         cursor.execute("SET LOCAL enable_seqscan = off")
+        # Ask whether the index can satisfy the due-time range and ordering. On a
+        # tiny fixture the planner may prefer the status index plus a cheap sort.
+        cursor.execute("SET LOCAL enable_sort = off")
         cursor.execute(
-            "EXPLAIN SELECT id FROM primero_operation WHERE status = ANY(%s) AND next_attempt_at <= now()",
+            "EXPLAIN SELECT id FROM primero_operation WHERE status = ANY(%s) AND next_attempt_at <= now() "
+            "ORDER BY next_attempt_at LIMIT 1",
             [["queued", "retry_wait", "unresolved"]],
         )
         plan = "\n".join(row[0] for row in cursor.fetchall())

@@ -71,7 +71,9 @@ def dry_run(cfg, kind, sample):
         file = "create_referral.json" if kind == "create" else "send_update.json"
         sample = (Path(settings.BASE_DIR) / "docs/examples" / file).read_text(encoding="utf-8")
     _, payload = parse_sample(sample.encode("utf-8"), kind)
-    return build_create(payload, cfg, "SYNTHETIC-PREVIEW") if kind == "create" else build_update(payload, cfg)
+    if kind == "create":
+        return build_create(payload, cfg, "SYNTHETIC-PREVIEW", trace=True)
+    return build_update(payload, cfg, trace=True)
 
 
 @transaction.atomic

@@ -52,6 +52,7 @@ def detail(request, pk):
         raise PermissionDenied
     draft = get_object_or_404(MappingDraft, pk=pk)
     error = preview = None
+    lookup_trace = []
     cfg = workbench.prepared(draft)[0]
     table = request.GET.get("table") or next(iter(cfg.lookups), "")
     if table not in cfg.lookups:
@@ -82,6 +83,7 @@ def detail(request, pk):
             draft, result = workbench.apply(pk, user, data, discovery)
             if result is None:
                 return redirect(request.get_full_path())
+            lookup_trace = result.lookup_trace
             preview = json.dumps(
                 {"bodies": result.payload_bundle, "issues": [i.as_dict() for i in result.issues]}, indent=2, default=str
             )
@@ -97,7 +99,7 @@ def detail(request, pk):
         paths = {}
         error = error or exc.problems[0]
     rows = coverage(cfg, table)
-    codes = [r["code"] for r in rows]
+    codes = sorted((set(cfg.lookups[table]) | {r["code"] for r in rows}) - {"*"})
     if request.GET.get("unmapped"):
         rows = [r for r in rows if r["origin"] == "unmapped"]
     response = TemplateResponse(
@@ -119,6 +121,7 @@ def detail(request, pk):
             "approvable": draft.state == "submitted" and user.has_perm("primero.approve_mappingdraft"),
             "error": error,
             "preview": preview,
+            "lookup_trace": lookup_trace,
             "diff": "\n".join(
                 unified_diff(
                     active_yaml.splitlines(), draft.content.splitlines(), fromfile="active", tofile="draft", lineterm=""
