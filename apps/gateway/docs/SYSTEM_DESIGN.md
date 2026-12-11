@@ -533,6 +533,8 @@ Append-only. The application database role has `INSERT, SELECT` only on this tab
 
 ReferenceSet stores an immutable vocabulary version per source and name, with its import time, origin and content digest. ReferenceItem stores the code, label, parent code and depth. Reimporting identical data reuses the existing version.
 
+The workbench stores draft YAML and its active base hash in `primero_mappingdraft`. A revision check prevents one edit from overwriting another. Checks are recorded against the exact mapping hash. `primero_valuerowreview` holds row confirmations and pending suggestions, and `primero_samplepayload` holds the encrypted sample for each operation type on a draft. Samples are bound to the draft and operation type.
+
 ### 5.3 Data lifecycle and retention
 
 | Data | Created | Removed |
