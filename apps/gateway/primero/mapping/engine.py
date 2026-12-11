@@ -131,6 +131,10 @@ def map_rule(ctx: dict, rule, cfg: MappingConfig) -> tuple[str, object]:
             present.append((path, raw))
     if not present:
         return source_paths(rule.source)[0], None
+    name, _, table = rule.transform.partition(":")
+    if name in ("lookup", "multi_lookup") and table in cfg.lookup_options:
+        path, raw = present[0]
+        return path, apply_transform(rule.transform, raw, cfg)
     for path, raw in present:
         try:
             return path, apply_transform(rule.transform, raw, cfg)

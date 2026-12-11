@@ -70,7 +70,7 @@ def _config_from_snapshot(snap: dict) -> MappingConfig:
         except KeyError:
             raise OSError(spec) from None
 
-    cfg, _ = build_mapping(yaml_bytes, read)
+    cfg, _ = build_mapping(yaml_bytes, read, pinned_trees=snap.get("reference_trees", {}))
     if cfg.hash != snap["hash"]:
         raise MappingConfigError(["stored snapshot does not match its hash"])
     return cfg
@@ -202,6 +202,7 @@ def activate(path: str | Path, *, by: str, approved_by: str | None = None, auto:
         "hash": cfg.hash,
         "version": cfg.version,
         "yaml": _b64(yaml_bytes),
+        "reference_trees": cfg.reference_trees,
         "csvs": {spec: _b64(raw) for spec, raw in csvs.items()},
         "sha256_yaml": hashlib.sha256(yaml_bytes).hexdigest(),
         "created_at": timezone.now().isoformat(),

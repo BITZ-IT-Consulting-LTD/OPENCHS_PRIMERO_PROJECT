@@ -119,6 +119,13 @@ def constant(raw, arg, cfg):
 
 
 def _lookup_one(value, table: str, cfg) -> str:
+    if table in getattr(cfg, "lookup_options", {}):
+        from .hierarchy import resolve
+
+        resolved = resolve(cfg, table, _text(value))
+        if resolved.target is None:
+            raise UnmappedValue(table)
+        return resolved.target
     row = cfg.lookups[table].get(_text(value))
     if row is None or not row["approved"]:
         raise UnmappedValue(table)

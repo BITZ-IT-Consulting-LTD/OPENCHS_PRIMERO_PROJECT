@@ -80,6 +80,10 @@ class MappingConfig:
     # Targets that carry the reporter's details; every rule writing one needs the anonymity guard.
     reporter_targets: frozenset = frozenset()
 
+    lookup_options: dict = field(default_factory=dict)
+    reference_trees: dict = field(default_factory=dict)
+    parents: dict = field(default_factory=dict)
+
     def required_targets(self, emergency: bool) -> set[str]:
         return set(self.profiles["emergency" if emergency else "standard"]["required"])
 
@@ -196,7 +200,9 @@ def _resolve_lookups(data: dict, read_csv: Callable[[str], bytes]):
     return lookups, sheets, blobs, problems
 
 
-def build_mapping(raw_bytes: bytes, read_csv: Callable[[str], bytes]) -> tuple[MappingConfig, dict[str, bytes]]:
+def build_mapping(
+    raw_bytes: bytes, read_csv: Callable[[str], bytes], *, pinned_trees=None
+) -> tuple[MappingConfig, dict[str, bytes]]:
     """Validate and build a mapping from YAML bytes; `read_csv(spec)` returns an included CSV.
 
     Returns the config and the included CSV bytes by spec (for the activation snapshot).
@@ -227,7 +233,29 @@ def build_mapping(raw_bytes: bytes, read_csv: Callable[[str], bytes]) -> tuple[M
     for table, _spec, blob in sorted(blobs):
         digest.update(b"\0" + table.encode() + b"\0" + blob)
 
+    options = data.get("lookup_options", {})
+    trees = {}
+    parents = {}
+    for table, option in options.items():
+        if table not in lookups:
+            raise MappingConfigError([f"lookup_options/{table}: unknown table"])
+        if "reference_set" not in option:
+            continue
+        from .hierarchy import load_tree, tree_bytes
+
+        try:
+            tree = load_tree(option) if pinned_trees is None else pinned_trees[table]
+        except (ValueError, KeyError) as exc:
+            raise MappingConfigError([f"lookup_options/{table}: missing or ambiguous reference version"]) from exc
+        trees[table] = tree
+        if option.get("inherit"):
+            parents[table] = {r["code"]: r["parent_code"] for r in tree["rows"]}
+    if trees:
+        digest.update(b"\0reference-trees\0" + tree_bytes(trees))
     cfg = MappingConfig(
+        lookup_options=options,
+        reference_trees=trees,
+        parents=parents,
         version=data["version"],
         hash=digest.hexdigest(),
         module_id=data["module_id"],

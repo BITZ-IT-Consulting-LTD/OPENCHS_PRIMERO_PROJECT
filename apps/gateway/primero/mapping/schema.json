@@ -287,6 +287,21 @@
         "type": "boolean"
       }
     },
+    "lookup_options": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "reference_set": {"type": "string", "minLength": 1},
+          "source": {"type": "string", "minLength": 1},
+          "version": {"type": "integer", "minimum": 1},
+          "inherit": {"type": "boolean"}
+        },
+        "if": {"properties": {"inherit": {"const": true}}, "required": ["inherit"]},
+        "then": {"required": ["reference_set"]}
+      }
+    },
     "reporter_targets": {
       "type": "array",
       "items": {

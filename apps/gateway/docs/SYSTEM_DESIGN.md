@@ -963,7 +963,11 @@ For updates it holds `{"patch": {"data": {...}}}`, or the referral part for re-r
 - **Open Ministry decision:** whether a recorded age is exact or estimated. The gateway does not send an `estimated` value (a constant `true` would invent one).
 - `manage.py primero_mapping check|activate|rollback|history|worksheet|show` validates the file, manages the active snapshot, exports a table (optionally with every OPENCHS code not yet listed as a blank row) and prints it. It outputs codes, labels and counts only.
 
+An optional `lookup_options` entry binds a table to a named source reference set. The `source` name disambiguates identical set names and `version` can pin a particular import. Activation embeds the tree in the immutable snapshot and hashes it with the mapping. Refreshing a source list cannot change an active mapping or a rollback.
+
 ### 8.4 Mapping engine (`mapping/engine.py`)
+
+For a table configured with `inherit: true`, the most specific provided code resolves against its own row, then the nearest mapped ancestor. An explicit approved `*` supplies a fallback. An unapproved row blocks resolution. Coverage reports the origin for every source code. Tables without lookup options retain their previous rule semantics and snapshot hashes.
 
 #### 8.4.1 Rule model
 
