@@ -194,6 +194,10 @@ def activate(path: str | Path, *, by: str, approved_by: str | None = None, auto:
     Returns {"hash", "version", "changed", "diff"}.
     """
     cfg, yaml_bytes, csvs = read_mapping_files(path)
+    return activate_prepared(cfg, yaml_bytes, csvs, by=by, approved_by=approved_by, auto=auto)
+
+
+def activate_prepared(cfg, yaml_bytes, csvs, *, by, approved_by=None, auto=False, expected_base=None):
     if is_production():
         problems = production_problems(cfg, by, approved_by)
         if problems:
@@ -211,6 +215,8 @@ def activate(path: str | Path, *, by: str, approved_by: str | None = None, auto:
         # Serialise activations: the pointer row is the lock.
         GatewayState.objects.select_for_update().get_or_create(key=ACTIVE_KEY, defaults={"value": {}})
         current = active_pointer() or {}
+        if expected_base is not None and current.get("hash") != expected_base:
+            raise MappingConfigError(["The active mapping changed; start a new draft."])
         if auto and current.get("hash"):
             return {"hash": current["hash"], "version": current.get("version"), "changed": False, "diff": {}}
         old = None

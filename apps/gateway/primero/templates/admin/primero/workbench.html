@@ -1,0 +1,28 @@
+{% extends 'admin/base_site.html' %}{% block content %}
+<p>Editor {{ draft.editor }} · {{ draft.state }} · revision {{ draft.revision }}</p>
+{% if error %}<p class="errornote" role="alert">{{ error }}</p>{% endif %}
+<form method="get"><label>Value table <select name="table">{% for t in tables %}<option {% if t == table %}selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
+<label><input type="checkbox" name="unmapped" {% if request.GET.unmapped %}checked{% endif %}>Unmapped only</label><button>Show</button></form>
+<div style="display:flex;gap:2em;flex-wrap:wrap"><section><h2>Source codes</h2><table>
+<tr><th>Source</th><th>Origin</th><th>Mapped from</th><th>Destination</th></tr>
+{% for r in tree %}<tr><td>{{ r.label }} ({{ r.code }})</td><td {% if r.origin == 'fallback' %}style="color:var(--error-fg)"{% endif %}>{{ r.origin }}</td><td>{{ r.from_code|default:"—" }}</td><td>{{ r.target|default:"—" }}</td></tr>{% empty %}<tr><td colspan="4">No matching source codes.</td></tr>{% endfor %}</table></section>
+{% if editable %}<section><form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}">
+<h2>Reference tree</h2><label>Version <select name="refset">{% for s in sets %}<option value="{{ s.pk }}">{{ s }}</option>{% endfor %}</select></label><label><input type="checkbox" name="inherit" value="yes" checked>Inherit from parent codes</label><button name="action" value="tree">Use this tree</button>
+<h2>Value mapping</h2><button name="action" value="discover">Read destination options</button>
+<p><label>Source code <select name="code">{% for c in codes %}<option>{{ c }}</option>{% endfor %}<option value="*">* (explicit fallback)</option></select></label>
+<label>Destination <select name="target">{% for id,label in options.items %}<option value="{{ id }}">{{ label }} ({{ id }})</option>{% endfor %}</select></label></p>
+<label>Approval reference <input name="reference" maxlength="150"></label>
+<label><input type="checkbox" name="confirm">I confirm this mapping</label>
+<button name="action" value="row">Save row</button>
+<button name="action" value="remove_row">Remove override</button>
+</form></section>{% endif %}</div>
+{% if editable %}<h2>Dry run</h2><form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}">
+<label>Operation <select name="kind"><option>create</option><option>update</option></select></label>
+<p><label>Synthetic envelope (leave blank for the example)<br><textarea name="sample" rows="6" cols="65"></textarea></label></p>
+<button name="action" value="dry_run">Preview bodies and issues</button></form>
+<p>Passed checks: {% for k in draft.checked %}{{ k }} {% empty %}none{% endfor %}</p>{% endif %}
+{% if preview %}<pre>{{ preview }}</pre>{% endif %}
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}">
+{% if editable %}<button name="action" value="submit">Submit for approval</button>{% endif %}
+{% if approvable %}<button name="action" value="approve">Approve and activate</button><button name="action" value="reject">Return to editor</button>{% endif %}
+</form>{% endblock %}

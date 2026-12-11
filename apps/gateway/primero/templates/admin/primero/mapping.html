@@ -18,6 +18,7 @@
 {% endblock %}
 
 {% block content %}
+{% if perms.primero.view_mappingdraft %}<p><a href="{% url 'gateway-workbench' %}">Open mapping workbench</a></p>{% endif %}
 <p>Read-only. The gateway runs the active snapshot below. A changed file does nothing until it is activated with <code>manage.py primero_mapping activate</code>.</p>
 <div class="gw-grid">
   <div class="gw-panel">

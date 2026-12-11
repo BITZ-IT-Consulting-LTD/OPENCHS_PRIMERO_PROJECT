@@ -129,7 +129,8 @@ def notify_if_due(alert: Alert, now=None) -> bool:
         if not channels_configured():
             return False
         now = now or timezone.now()
-        if alert.resolved_at is not None or now - alert.opened_at < _delay(alert):
+        delay = _delay(alert)
+        if alert.resolved_at is not None or (delay and now - alert.opened_at < delay):
             return False
         cutoff = now - timedelta(minutes=settings.PRIMERO["ALERT_RENOTIFY_MINUTES"])
         previous = alert.last_notified_at

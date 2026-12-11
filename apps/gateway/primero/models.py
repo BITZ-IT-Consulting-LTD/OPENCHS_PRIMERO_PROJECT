@@ -399,3 +399,18 @@ class ReferenceItem(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["reference_set", "code"], name="uq_refitem_code")]
+
+
+class MappingDraft(models.Model):
+    base_hash = models.CharField(max_length=64)
+    content = models.TextField()
+    editor = models.ForeignKey("auth.User", on_delete=models.PROTECT)
+    state = models.CharField(max_length=12, default="draft")
+    revision = models.PositiveIntegerField(default=1)
+    checked = models.JSONField(default=dict)
+    options = models.JSONField(default=dict)
+    activated_hash = models.CharField(max_length=64, blank=True)
+    created_at = models.DateTimeField(db_default=Now())
+
+    class Meta:
+        permissions = [("approve_mappingdraft", "Approve a submitted mapping draft")]

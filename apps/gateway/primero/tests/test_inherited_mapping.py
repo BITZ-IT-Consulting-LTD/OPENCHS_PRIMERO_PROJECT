@@ -1,12 +1,15 @@
 from pathlib import Path
-import yaml
+
 import pytest
+import yaml
 from django.conf import settings
+
 from primero.mapping import activation
 from primero.mapping.engine import build_create
 from primero.mapping.hierarchy import coverage, resolve
 from primero.models import ClientCredential
 from primero.services.reference_sets import parse_rows, save_version
+
 from .factories import referral_body
 
 

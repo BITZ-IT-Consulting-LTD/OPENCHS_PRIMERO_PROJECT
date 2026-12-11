@@ -1087,6 +1087,10 @@ The result is stored in `GatewayState` key `drift` and shown on the status page 
 
 `primero_discover` reads the same endpoints and writes a Markdown description of the instance: case fields, option lists, locations, recipients, draft mapping rows with `primero_id` and `expected_label` filled in, and the drift findings for the current mapping. It is used to fill in the mapping when a new environment is connected, and it changes no state.
 
+#### 8.4.6 Value-table workbench
+
+Django admin lists reference versions, shows how each source code resolves, and filters to unmapped codes. An editor chooses a tree and a discovered destination option, then confirms each edit with an approval reference. The dry run uses synthetic create and update envelopes and shows the proposed bodies and issues without sending them. The submitted draft must match both successful checks, cover each configured reference tree, and be based on the current active snapshot. Production activation requires a separate approver and uses the existing snapshot history and audit trail.
+
 ### 8.5 Create Referral executor (`worker/executors.py`)
 
 Step machine; the `step` column is persisted after each successful step. **`refer` is always "read, then write"**: Primero has no uniqueness check on referrals (a repeated POST creates a second referral, a second alert and a second notification), so the step first lists the case's referrals and sends the POST only when ours is absent. This holds on every entry path: a fresh create, a 409 after a restore, a retry, an operator resolve.

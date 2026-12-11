@@ -3,6 +3,7 @@ from django.contrib import admin
 from django.contrib.staticfiles.urls import staticfiles_urlpatterns
 from django.urls import include, path
 
+from primero import workbench_views
 from primero.admin_status import mapping_view, status_view
 from primero.observability.metrics import metrics_view
 
@@ -10,6 +11,8 @@ urlpatterns = [
     # Before admin.site.urls, which would otherwise read "status" as a model name.
     path("admin/primero/status/", admin.site.admin_view(status_view), name="primero-admin-status"),
     path("admin/primero/mapping/", admin.site.admin_view(mapping_view), name="primero-admin-mapping"),
+    path("admin/primero/workbench/", admin.site.admin_view(workbench_views.index), name="gateway-workbench"),
+    path("admin/primero/workbench/<int:pk>/", admin.site.admin_view(workbench_views.detail), name="gateway-draft"),
     path("admin/", admin.site.urls),
     path("api/primero/v1/", include("primero.api.urls")),
     # Prometheus text format; off unless PRIMERO_METRICS_TOKEN is set (section 14.2).
