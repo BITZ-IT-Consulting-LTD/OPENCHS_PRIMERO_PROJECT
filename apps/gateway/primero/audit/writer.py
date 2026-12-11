@@ -73,6 +73,7 @@ ALLOWED_DATA_KEYS = frozenset(
         # Case progress read from Primero (section 8.12): statuses only.
         "referral_status",
         "case_status",
+        "business_status",
     }
 )
 

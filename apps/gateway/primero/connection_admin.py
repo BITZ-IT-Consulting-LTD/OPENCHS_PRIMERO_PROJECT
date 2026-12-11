@@ -36,7 +36,8 @@ class ConnectionProposalForm(forms.ModelForm):
         fields = ("kind", "proposed")
         help_texts = {
             "proposed": "Use environment variable names for credentials. Connection and route fields are "
-            "validated before saving."
+            "validated before saving. REST destinations accept a request schema and status settings. "
+            "Routes accept envelope_profile. Reference connections accept reference_format and fetch_config."
         }
 
     def clean(self):
@@ -196,4 +197,8 @@ class ReferenceConnectionAdmin(ConnectionStatusAdmin):
 
 @admin.register(Route)
 class RouteAdmin(ReadOnlyAdmin):
-    list_display = ("code", "source", "destination", "enabled", "approved_by")
+    list_display = ("code", "source", "destination", "envelope", "enabled", "approved_by")
+
+    @admin.display(description="Envelope profile")
+    def envelope(self, obj):
+        return obj.envelope_profile.get("name", "openchs")

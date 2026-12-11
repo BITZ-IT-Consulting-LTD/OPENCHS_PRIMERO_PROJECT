@@ -115,6 +115,19 @@ class CaseProgress(models.TextChoices):
 
 
 # Referral statuses after which the transition cannot change again.
+class BusinessStatus(models.TextChoices):
+    NOT_CONFIRMED = "not_confirmed", "Not confirmed"
+    AWAITING_ACCEPTANCE = "awaiting_acceptance", "Awaiting acceptance"
+    ACCEPTED = "accepted", "Accepted"
+    REJECTED = "rejected", "Rejected"
+    COMPLETED = "completed", "Completed"
+    REVOKED = "revoked", "Revoked"
+
+
+UNMAPPED_PROGRESS = "unmapped"
+FINAL_BUSINESS_PROGRESS = (BusinessStatus.REJECTED, BusinessStatus.COMPLETED, BusinessStatus.REVOKED)
+
+
 FINAL_REFERRAL_PROGRESS = (ReferralProgress.REJECTED, ReferralProgress.REVOKED)
 
 

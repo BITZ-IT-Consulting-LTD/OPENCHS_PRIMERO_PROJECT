@@ -30,6 +30,7 @@ class Progress:
     referral_status: str | None = None
     case_status: str | None = None
     case_found: bool = True
+    business_status: str | None = None
 
 
 class StepState(Protocol):

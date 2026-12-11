@@ -29,6 +29,8 @@ def progress_enabled() -> bool:
 
 
 def business_status(referral: Referral) -> str:
+    if referral.progress_business_status:
+        return referral.progress_business_status
     if not progress_enabled():
         return NOT_CONFIRMED
     return BUSINESS_STATUS_OF.get(referral.progress_referral_status, NOT_CONFIRMED)
@@ -36,6 +38,12 @@ def business_status(referral: Referral) -> str:
 
 def progress_body(referral: Referral) -> dict | None:
     """Referral and case status read from Primero (section 8.12); None while the feature is off."""
+    if referral.progress_business_status:
+        return {
+            "business_status": referral.progress_business_status,
+            "changed_at": referral.progress_changed_at.isoformat() if referral.progress_changed_at else None,
+            "checked_at": referral.progress_checked_at.isoformat() if referral.progress_checked_at else None,
+        }
     if not progress_enabled():
         return None
     return {

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 import requests
 
 from primero.callbacks.transport import UnsafeTarget
-from primero.enums import LinkageState, NeedsActionCode, OperationType, Step
+from primero.enums import UNMAPPED_PROGRESS, BusinessStatus, LinkageState, NeedsActionCode, OperationType, Step
 from primero.identifiers import uuid_namespace
 
 from . import errors
@@ -30,6 +30,7 @@ from .endpoint_policy import (
     validate_credential_bindings,
     validate_origin,
 )
+from .json_paths import lookup, valid_path
 from .rest_schema import RestSchema, validate_contract
 
 MAX_RESPONSE = 262_144
@@ -44,6 +45,9 @@ class RestConfig(OutboundAuthConfig):
     update_path: str = ""
     reconcile_path: str = ""
     health_path: str = ""
+    status_path: str = ""
+    status_json_path: str = ""
+    status_map: dict = field(default_factory=dict)
     client_cert_env: str = ""
     client_key_env: str = ""
     create_method: str = "POST"
@@ -65,7 +69,7 @@ class RestConfig(OutboundAuthConfig):
             validate_contract(self.request_schema)
             if "update" in self.request_schema and not self.update_path:
                 raise ValueError("Configure the update path before attaching an update schema.")
-        for path in (self.create_path, self.update_path, self.reconcile_path, self.health_path):
+        for path in (self.create_path, self.update_path, self.reconcile_path, self.health_path, self.status_path):
             if path:
                 checked_path(path)
         if not self.create_path or (self.create_method == "PUT" and "{remote_id}" not in self.create_path):
@@ -74,6 +78,22 @@ class RestConfig(OutboundAuthConfig):
             raise ValueError("Update path must identify the remote record.")
         if self.reconcile_path and "{remote_id}" not in self.reconcile_path:
             raise ValueError("Reconciliation path must identify the remote record.")
+        if not isinstance(self.status_map, dict):
+            raise ValueError("Use a JSON object to map REST progress values.")
+        if self.status_path or self.status_json_path or self.status_map:
+            if (
+                "{remote_id}" not in self.status_path
+                or not valid_path(self.status_json_path)
+                or not 1 <= len(self.status_map) <= 100
+                or not all(
+                    isinstance(key, str)
+                    and 0 < len(key) <= 128
+                    and isinstance(value, str)
+                    and value in BusinessStatus.values
+                    for key, value in self.status_map.items()
+                )
+            ):
+                raise ValueError("Configure a record status path, JSON selector and map to gateway business statuses.")
         if "{remote_id}" in self.health_path:
             raise ValueError("Health path must be independent of a record.")
         if self.create_method not in ("POST", "PUT") or self.update_method not in ("POST", "PUT", "PATCH"):
@@ -218,7 +238,16 @@ class RestConnector:
                 raise errors.FieldsNotSaved(sorted(payload))
 
     def read_progress(self, target, mapping):
-        return Progress(case_found=False)
+        if not self.config.status_path:
+            return Progress(case_found=False)
+        path = self.config.status_path.replace("{remote_id}", str(target.remote_id))
+        try:
+            document = self._request("GET", path)
+        except errors.NotFound:
+            return Progress(case_found=False)
+        value = lookup(document, self.config.status_json_path)
+        status = self.config.status_map.get(value, UNMAPPED_PROGRESS) if isinstance(value, str) else UNMAPPED_PROGRESS
+        return Progress(business_status=status)
 
     def health(self):
         self._request("GET", self.config.health_path or "/")

@@ -35,8 +35,24 @@ def snapshot(digest):
 @transaction.atomic
 def start(user, route=None):
     pointer = activation.active_pointer(route.pk) if route else None
-    cfg = activation.load_snapshot(pointer["hash"]) if pointer else activation.active_mapping()
-    raw = yaml.safe_load(base64.b64decode(snapshot(cfg.hash)["yaml"]))
+    if route and not pointer and route.destination.connector_type == "rest":
+        raw = {
+            "connector": "rest",
+            "version": "rest-draft",
+            "case_rules": [],
+            "lookups": {},
+            "profiles": {"standard": {"required": []}, "emergency": {"required": []}},
+            "protected_targets": [],
+            "never_send": ["attachments", "reporter_phone"],
+            "update_types": {"supplementary_information": {"enabled": True}},
+            "retry": {"intervals_minutes": [1, 5, 15]},
+        }
+        encoded = yaml.safe_dump(raw).encode()
+        cfg, csvs = build_mapping(encoded, lambda name: b"")
+        activation.store_snapshot(cfg, encoded, csvs)
+    else:
+        cfg = activation.load_snapshot(pointer["hash"]) if pointer else activation.active_mapping()
+        raw = yaml.safe_load(base64.b64decode(snapshot(cfg.hash)["yaml"]))
     for table, tree in cfg.reference_trees.items():
         raw["lookup_options"][table].update(source=tree["source"], version=tree["version"])
     if route and not pointer:
@@ -62,6 +78,8 @@ def prepared(draft):
 
     raw = draft.content.encode()
     cfg, csvs = build_mapping(raw, read_file)
+    if cfg.connector == "rest" and (not draft.route_id or draft.route.destination.connector_type != "rest"):
+        refuse("Select a REST route for this mapping.")
     return cfg, raw, csvs
 
 

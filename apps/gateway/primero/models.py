@@ -128,6 +128,7 @@ class Referral(models.Model):
     progress_case_status = models.CharField(max_length=16, choices=CaseProgress.choices, blank=True, default="")
     progress_changed_at = models.DateTimeField(null=True, blank=True)
     progress_checked_at = models.DateTimeField(null=True, blank=True)
+    progress_business_status = models.CharField(max_length=24, blank=True, db_default="")
     created_at = models.DateTimeField(db_default=Now())
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -307,7 +308,7 @@ class WorkerHeartbeat(models.Model):
 class JobRun(models.Model):
     """Single-run guard for periodic jobs."""
 
-    job_name = models.CharField(max_length=50, primary_key=True)
+    job_name = models.CharField(max_length=80, primary_key=True)
     last_started_at = models.DateTimeField(null=True, blank=True)
     last_finished_at = models.DateTimeField(null=True, blank=True)
     last_result = models.CharField(max_length=200, blank=True, default="")

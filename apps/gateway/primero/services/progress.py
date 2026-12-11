@@ -21,22 +21,28 @@ from django.db.models import F
 from django.db.models.functions import Now
 from django.utils import timezone
 
+from primero.alerts import raise_alert, resolve_alert
 from primero.audit.writer import record
+from primero.connectors import connector_for
 from primero.connectors.base import Connector, ProgressTarget
 from primero.connectors.errors import ConnectorError
 from primero.connectors.primero.client import PrimeroClient
 from primero.connectors.primero.connector import PrimeroConnector
-from primero.destinations import LEGACY_DESTINATION, destination_filter
+from primero.destinations import LEGACY_DESTINATION, destination_filter, destination_key
 from primero.enums import (
+    FINAL_BUSINESS_PROGRESS,
     FINAL_REFERRAL_PROGRESS,
+    UNMAPPED_PROGRESS,
     ActorType,
     CaseProgress,
     OperationStatus,
     OperationType,
 )
 from primero.mapping.config import MappingConfig, MappingConfigError, get_mapping
-from primero.models import Operation, Referral
+from primero.models import Destination, Operation, Referral
 from primero.worker import circuit
+
+from .connection_config import ready_connection
 
 log = logging.getLogger("primero.progress")
 
@@ -56,7 +62,7 @@ def enabled() -> bool:
     return bool(settings.PRIMERO["PROGRESS_ENABLED"])
 
 
-def pollable_referrals(stop_days: int | None = None):
+def pollable_referrals(stop_days: int | None = None, *, destination=LEGACY_DESTINATION):
     """Delivered, not final referrals, least recently checked first."""
     days = stop_days if stop_days is not None else settings.PRIMERO["PROGRESS_STOP_DAYS"]
     delivered = Operation.objects.filter(
@@ -64,12 +70,14 @@ def pollable_referrals(stop_days: int | None = None):
         status=OperationStatus.DELIVERED,
         completed_at__gte=timezone.now() - timedelta(days=days),
     )
-    return (
-        Referral.objects.filter(destination_filter(LEGACY_DESTINATION), pk__in=delivered.values("referral"))
-        .exclude(progress_referral_status__in=FINAL_REFERRAL_PROGRESS)
-        .exclude(progress_case_status=CaseProgress.CLOSED)
-        .order_by(F("progress_checked_at").asc(nulls_first=True), "created_at")
-    )
+    rows = Referral.objects.filter(destination_filter(destination), pk__in=delivered.values("referral"))
+    if destination == LEGACY_DESTINATION:
+        rows = rows.exclude(progress_referral_status__in=FINAL_REFERRAL_PROGRESS).exclude(
+            progress_case_status=CaseProgress.CLOSED
+        )
+    else:
+        rows = rows.exclude(progress_business_status__in=FINAL_BUSINESS_PROGRESS)
+    return rows.order_by(F("progress_checked_at").asc(nulls_first=True), "created_at", "pk")
 
 
 def poll_progress(
@@ -112,6 +120,75 @@ def poll_progress(
         if _apply(referral, progress.referral_status or None, progress.case_status):
             report.changed += 1
     return report
+
+
+def rest_destinations():
+    return Destination.objects.filter(
+        connector_type="rest",
+        enabled=True,
+        environment=settings.PRIMERO["ENVIRONMENT"],
+        connection__has_key="status_path",
+    ).exclude(connection__status_path="")
+
+
+def poll_rest_progress(destination, batch=None):
+    report = ProgressReport()
+    config = ready_connection(destination)
+    if config is None or not config.status_path:
+        report.stopped = "configuration_unavailable"
+        return report
+    if circuit.current_state(destination.pk) != circuit.CLOSED:
+        report.stopped = "circuit_open"
+        return report
+    limit = batch if batch is not None else settings.PRIMERO["PROGRESS_BATCH"]
+    connector = connector_for("rest", config=config, route_key=destination.pk)
+    error_alert = destination_key("rest_progress_unavailable", destination.pk)
+    for referral in pollable_referrals(destination=destination.pk)[:limit]:
+        report.checked += 1
+        try:
+            progress = connector.read_progress(ProgressTarget(referral.primero_case_uuid, referral.referral_ref), None)
+        except ConnectorError:
+            raise_alert("rest_progress_unavailable", error_alert)
+            report.stopped = "rest_error"
+            break
+        if not progress.case_found:
+            report.case_missing += 1
+        if _apply_rest(destination, referral, progress.business_status):
+            report.changed += 1
+    else:
+        if report.checked:
+            resolve_alert(error_alert)
+    return report
+
+
+@transaction.atomic
+def _apply_rest(destination, referral, status):
+    approved = Destination.objects.select_for_update().filter(
+        pk=destination.pk,
+        enabled=True,
+        connector_type="rest",
+        connection=destination.connection,
+        environment=destination.environment,
+    )
+    if not approved.first():
+        return False
+    changed = bool(status and status != referral.progress_business_status)
+    values = {"progress_checked_at": Now()}
+    if changed:
+        values.update(progress_business_status=status, progress_changed_at=Now())
+    updated = Referral.objects.filter(
+        pk=referral.pk, progress_business_status=referral.progress_business_status
+    ).update(**values)
+    if not updated:
+        return False
+    alert = f"rest_progress_unmapped:{referral.pk}"
+    if status == UNMAPPED_PROGRESS:
+        raise_alert("rest_progress_unmapped", alert)
+    elif status:
+        resolve_alert(alert)
+    if changed:
+        record("progress_changed", ActorType.SYSTEM, ACTOR, referral=referral, data={"business_status": status})
+    return changed
 
 
 def _apply(referral: Referral, referral_status: str | None, case_status: str | None) -> bool:

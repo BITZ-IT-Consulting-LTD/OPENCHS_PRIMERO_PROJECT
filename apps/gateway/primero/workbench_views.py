@@ -94,8 +94,9 @@ def detail(request, pk):
                     or draft.state != "draft"
                 ):
                     raise PermissionDenied
-                connector = connector_for()
-                if draft.route_id:
+                if not draft.route_id:
+                    connector = connector_for()
+                else:
                     destination = draft.route.destination
                     connection = ready_connection(destination)
                     if connection is None:

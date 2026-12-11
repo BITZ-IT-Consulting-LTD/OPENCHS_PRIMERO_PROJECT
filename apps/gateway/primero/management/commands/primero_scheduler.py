@@ -25,10 +25,11 @@ from django.utils import timezone
 from primero.alerts import evaluate_backend
 from primero.audit.verify import verify_and_alert
 from primero.connectors.primero.client import PrimeroClient
+from primero.destinations import destination_key
 from primero.models import JobRun, ReferenceConnection
 from primero.services.display_ids import backfill_display_ids
 from primero.services.openchs_reference import refresh
-from primero.services.progress import poll_progress
+from primero.services.progress import poll_progress, poll_rest_progress, rest_destinations
 
 log = logging.getLogger("primero.scheduler")
 ALERTS_JOB = "scheduler_alerts"
@@ -65,8 +66,8 @@ def run_backfill() -> str:
     return text + (f", stopped: {report.stopped}" if report.stopped else "")
 
 
-def run_progress() -> str:
-    report = poll_progress(PrimeroClient.from_settings())
+def run_progress(destination=None) -> str:
+    report = poll_rest_progress(destination) if destination else poll_progress(PrimeroClient.from_settings())
     text = (
         f"checked {report.checked}, changed {report.changed}, referral not found {report.referral_not_found}, "
         f"case missing {report.case_missing}"
@@ -90,6 +91,15 @@ def run_due_jobs() -> dict[str, str]:
         jobs.append((BACKFILL_JOB, timedelta(minutes=cfg["DISPLAY_ID_BACKFILL_MINUTES"]), run_backfill))
     if cfg["PROGRESS_ENABLED"] and cfg["PROGRESS_MINUTES"] > 0:
         jobs.append((PROGRESS_JOB, timedelta(minutes=cfg["PROGRESS_MINUTES"]), run_progress))
+    if cfg["PROGRESS_MINUTES"] > 0:
+        for destination in rest_destinations():
+            jobs.append(
+                (
+                    destination_key(PROGRESS_JOB, destination.pk),
+                    timedelta(minutes=cfg["PROGRESS_MINUTES"]),
+                    partial(run_progress, destination),
+                )
+            )
     jobs.append((AUDIT_JOB, AUDIT_EVERY, run_audit_verify))
     references = ReferenceConnection.objects.filter(
         enabled=True, source__is_active=True, source__revoked_at__isnull=True, refresh_minutes__gte=60

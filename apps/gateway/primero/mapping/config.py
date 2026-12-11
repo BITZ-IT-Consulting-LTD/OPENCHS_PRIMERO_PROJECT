@@ -83,6 +83,7 @@ class MappingConfig:
     lookup_options: dict = field(default_factory=dict)
     reference_trees: dict = field(default_factory=dict)
     parents: dict = field(default_factory=dict)
+    connector: str = "primero"
 
     def required_targets(self, emergency: bool) -> set[str]:
         return set(self.profiles["emergency" if emergency else "standard"]["required"])
@@ -258,15 +259,16 @@ def build_mapping(
         parents=parents,
         version=data["version"],
         hash=digest.hexdigest(),
-        module_id=data["module_id"],
+        module_id=data.get("module_id", ""),
+        connector=data.get("connector", "primero"),
         reference_target=data.get("reference_target"),
         unset_values=frozenset(data.get("unset_values") or ()),
         profiles=data["profiles"],
         case_rules=rules,
         lookups=data["lookups"],
-        services=data["services"],
-        referral=data["referral"],
-        consent=data["consent"],
+        services=data.get("services", {}),
+        referral=data.get("referral", {}),
+        consent=data.get("consent", {}),
         update_types=data["update_types"],
         protected_targets=frozenset(data["protected_targets"]),
         never_send=frozenset(data["never_send"]),
@@ -326,7 +328,27 @@ def _semantic_problems(data: dict, rules: tuple[Rule, ...]) -> list[str]:
         if rule.target and rule.target.split(".")[0] in denied:
             problems.append(f"case_rules/{i}: target {rule.target!r} is protected or on the never_send list")
 
-    template = data["referral"].get("notes_template", "")
+    if "referral" in data:
+        problems.extend(_referral_problems(data["referral"]))
+    consent_targets = set(data.get("consent", {}).values())
+    for profile_name, profile in data["profiles"].items():
+        for target in profile["required"]:
+            if target not in mapped_targets and target not in consent_targets:
+                problems.append(f"profiles/{profile_name}: required target {target!r} has no rule")
+
+    for code, service in data.get("services", {}).items():
+        if service["active"] and not service["transitioned_to"]:
+            problems.append(f"services/{code}: active service has no recipient (transitioned_to)")
+
+    unknown = set(data["update_types"]) - set(UpdateType.values)
+    if unknown:
+        problems.append(f"update_types: unknown types {sorted(unknown)}")
+    return problems
+
+
+def _referral_problems(referral):
+    problems = []
+    template = referral.get("notes_template", "")
     try:
         template.format(referral_ref="LSR-TEST")
     except (KeyError, IndexError, ValueError):
@@ -334,19 +356,6 @@ def _semantic_problems(data: dict, rules: tuple[Rule, ...]) -> list[str]:
     if "{referral_ref}" not in template:
         problems.append("referral/notes_template: must contain {referral_ref} (it identifies the gateway's referrals)")
 
-    consent_targets = set(data["consent"].values())
-    for profile_name, profile in data["profiles"].items():
-        for target in profile["required"]:
-            if target not in mapped_targets and target not in consent_targets:
-                problems.append(f"profiles/{profile_name}: required target {target!r} has no rule")
-
-    for code, service in data["services"].items():
-        if service["active"] and not service["transitioned_to"]:
-            problems.append(f"services/{code}: active service has no recipient (transitioned_to)")
-
-    unknown = set(data["update_types"]) - set(UpdateType.values)
-    if unknown:
-        problems.append(f"update_types: unknown types {sorted(unknown)}")
     return problems
 
 

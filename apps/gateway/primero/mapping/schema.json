@@ -4,13 +4,9 @@
   "type": "object",
   "required": [
     "version",
-    "module_id",
     "profiles",
     "case_rules",
     "lookups",
-    "services",
-    "referral",
-    "consent",
     "update_types",
     "protected_targets",
     "never_send",
@@ -18,6 +14,9 @@
   ],
   "additionalProperties": false,
   "properties": {
+    "connector": {
+      "const": "rest"
+    },
     "version": {
       "type": "string",
       "minLength": 1,
@@ -293,13 +292,37 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "reference_set": {"type": "string", "minLength": 1},
-          "source": {"type": "string", "minLength": 1},
-          "version": {"type": "integer", "minimum": 1},
-          "inherit": {"type": "boolean"}
+          "reference_set": {
+            "type": "string",
+            "minLength": 1
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "inherit": {
+            "type": "boolean"
+          }
         },
-        "if": {"properties": {"inherit": {"const": true}}, "required": ["inherit"]},
-        "then": {"required": ["reference_set"]}
+        "if": {
+          "properties": {
+            "inherit": {
+              "const": true
+            }
+          },
+          "required": [
+            "inherit"
+          ]
+        },
+        "then": {
+          "required": [
+            "reference_set"
+          ]
+        }
       }
     },
     "reporter_targets": {
@@ -309,5 +332,44 @@
       },
       "uniqueItems": true
     }
+  },
+  "if": {
+    "required": [
+      "connector"
+    ]
+  },
+  "then": {
+    "not": {
+      "anyOf": [
+        {
+          "required": [
+            "module_id"
+          ]
+        },
+        {
+          "required": [
+            "services"
+          ]
+        },
+        {
+          "required": [
+            "referral"
+          ]
+        },
+        {
+          "required": [
+            "consent"
+          ]
+        }
+      ]
+    }
+  },
+  "else": {
+    "required": [
+      "module_id",
+      "services",
+      "referral",
+      "consent"
+    ]
   }
 }

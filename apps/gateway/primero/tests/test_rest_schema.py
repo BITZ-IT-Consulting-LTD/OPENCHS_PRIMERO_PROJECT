@@ -178,7 +178,7 @@ def approve_proposal(admin, pk):
 
 @pytest.mark.django_db(transaction=True)
 def test_admin_discovery_review_and_rest_delivery(admin_client, settings, policy, monkeypatch):
-    activation.activate(settings.PRIMERO["MAPPING_FILE"], by="synthetic")
+    assert activation.active_pointer() is None
     assert submit_proposal(admin_client, settings, {"$ref": "https://example.test/schema.json"}).status_code == 200
     assert not ConfigChange.objects.exists()
 
@@ -210,8 +210,22 @@ def test_admin_discovery_review_and_rest_delivery(admin_client, settings, policy
     )
     approve_proposal(admin_client, ConfigChange.objects.get(kind="route").pk)
     route = Route.objects.get(source=source, code="schema-route")
+    seed_response = admin_client.post(reverse("gateway-workbench"), {"route": str(route.pk)})
+    assert seed_response.status_code == 302
+    seed = MappingDraft.objects.get(route=route)
+    assert "connector: rest" in seed.content
+    assert all(field not in seed.content for field in ("module_id:", "services:", "referral:", "consent:"))
+    assert activation.active_pointer() is None
+    assert (
+        admin_client.post(seed_response.url, {"action": "discover", "revision": str(seed.revision)}).status_code == 302
+    )
+    seed.refresh_from_db()
+    assert set(seed.destination_fields) == {"sex", "subject"}
+
+    # Previously activated REST routes can still build drafts from the older mapping format.
+    activation.activate(settings.PRIMERO["MAPPING_FILE"], by="synthetic", route_id=route.pk)
     url = admin_client.post(reverse("gateway-workbench"), {"route": str(route.pk)}).url
-    draft = MappingDraft.objects.get(route=route)
+    draft = MappingDraft.objects.latest("pk")
 
     def post(action, **extra):
         draft.refresh_from_db()

@@ -210,19 +210,7 @@ def activate(path: str | Path, *, by: str, approved_by: str | None = None, auto:
     return activate_prepared(cfg, yaml_bytes, csvs, by=by, approved_by=approved_by, auto=auto, route_id=route_id)
 
 
-def activate_prepared(cfg, yaml_bytes, csvs, *, by, approved_by=None, auto=False, expected_base=None, route_id=None):
-    if route_id is not None:
-        from primero.models import Route
-
-        source = Route.objects.filter(pk=route_id, legacy=False).values_list("source__name", flat=True).first()
-        if auto or source is None:
-            raise MappingConfigError(["Select a configured route for explicit activation."])
-        if any(tree["source"] != source for tree in cfg.reference_trees.values()):
-            raise MappingConfigError(["Route mappings must use reference lists from their own source."])
-    if is_production():
-        problems = production_problems(cfg, by, approved_by)
-        if problems:
-            raise MappingConfigError(problems)
+def store_snapshot(cfg, yaml_bytes, csvs):
     snapshot = {
         "hash": cfg.hash,
         "version": cfg.version,
@@ -232,6 +220,31 @@ def activate_prepared(cfg, yaml_bytes, csvs, *, by, approved_by=None, auto=False
         "sha256_yaml": hashlib.sha256(yaml_bytes).hexdigest(),
         "created_at": timezone.now().isoformat(),
     }
+    GatewayState.objects.get_or_create(key=snapshot_key(cfg.hash), defaults={"value": snapshot})
+
+
+def activate_prepared(cfg, yaml_bytes, csvs, *, by, approved_by=None, auto=False, expected_base=None, route_id=None):
+    if route_id is not None:
+        from primero.models import Route
+
+        route = (
+            Route.objects.filter(pk=route_id, legacy=False)
+            .values_list("source__name", "destination__connector_type")
+            .first()
+        )
+        if auto or route is None:
+            raise MappingConfigError(["Select a configured route for explicit activation."])
+        source, connector = route
+        if cfg.connector == "rest" and connector != "rest":
+            raise MappingConfigError(["A REST mapping requires a REST destination."])
+        if any(tree["source"] != source for tree in cfg.reference_trees.values()):
+            raise MappingConfigError(["Route mappings must use reference lists from their own source."])
+    elif cfg.connector == "rest":
+        raise MappingConfigError(["Select a REST route for this mapping."])
+    if is_production():
+        problems = production_problems(cfg, by, approved_by)
+        if problems:
+            raise MappingConfigError(problems)
     with transaction.atomic():
         # Serialise activations: the pointer row is the lock.
         GatewayState.objects.select_for_update().get_or_create(
@@ -249,7 +262,7 @@ def activate_prepared(cfg, yaml_bytes, csvs, *, by, approved_by=None, auto=False
             except MappingConfigError:
                 old = None
         # Immutable: an existing snapshot (same hash, same content) is never rewritten.
-        GatewayState.objects.get_or_create(key=snapshot_key(cfg.hash), defaults={"value": snapshot})
+        store_snapshot(cfg, yaml_bytes, csvs)
         diff = row_diff(old, cfg)
         changed = current.get("hash") != cfg.hash
         _point_to(cfg.hash, cfg.version, by, approved_by, "auto_activate" if auto else "activate", route_id)
