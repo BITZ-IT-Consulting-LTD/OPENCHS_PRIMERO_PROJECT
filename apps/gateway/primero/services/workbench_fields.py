@@ -4,7 +4,7 @@ import re
 from difflib import SequenceMatcher
 
 from primero.mapping.config import MappingConfigError
-from primero.mapping.transforms import TRANSFORMS
+from primero.mapping.transforms import TRANSFORMS, parse_transform
 
 from .workbench_samples import sample_paths
 
@@ -32,10 +32,22 @@ def current_rules(cfg):
 
 def field_grid(draft, cfg):
     rules = current_rules(cfg)
-    return [
-        {"target": target, **field, "rule": rules.get(target)}
-        for target, field in sorted(draft.destination_fields.items())
-    ]
+    rows = []
+    for target, field in sorted(draft.destination_fields.items()):
+        rule = rules.get(target)
+        transform, argument = parse_transform(rule.transform) if rule else ("trim", None)
+        uses_table = transform in ("lookup", "multi_lookup")
+        rows.append(
+            {
+                "target": target,
+                **field,
+                "rule": rule,
+                "transform": transform,
+                "table": argument if uses_table else "",
+                "argument": "" if uses_table else argument,
+            }
+        )
+    return rows
 
 
 def compatible(kind, types):

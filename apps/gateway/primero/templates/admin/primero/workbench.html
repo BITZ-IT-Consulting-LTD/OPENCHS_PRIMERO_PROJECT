@@ -42,9 +42,9 @@
 {% if field.rule %}<code>{{ field.rule.source }}</code> · {{ field.rule.transform }}{% endif %}
 <form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}"><input type="hidden" name="target" value="{{ field.target }}">
 <label>Source paths (separate alternatives with |) <input name="source" list="sample-paths" value="{{ field.rule.source|default:'' }}" required></label>
-<label>Transform <select name="transform">{% for t in transforms %}<option>{{ t }}</option>{% endfor %}</select></label>
-<label>Argument <input name="argument" maxlength="120"></label>
-<label>Value table <select name="lookup"><option value="">Choose a table</option>{% for t in tables %}<option>{{ t }}</option>{% endfor %}</select></label>
+<label>Transform <select name="transform">{% for t in transforms %}<option {% if field.transform == t %}selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
+<label>Argument <input name="argument" maxlength="120" value="{{ field.argument|default:'' }}"></label>
+<label>Value table <select name="lookup"><option value="">Choose a table</option>{% for t in tables %}<option {% if field.table == t %}selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
 <label><input type="checkbox" name="confirm" required> Confirm this rule</label><button name="action" value="field">Save rule</button>
 </form></td></tr>
 {% empty %}<tr><td colspan="3">Read destination options to discover its fields.</td></tr>{% endfor %}</tbody></table>

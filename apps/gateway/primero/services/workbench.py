@@ -17,7 +17,7 @@ from primero.mapping.engine import build_create, build_update
 from primero.mapping.hierarchy import coverage
 from primero.models import GatewayState, MappingDraft, ReferenceSet
 
-from .workbench_fields import edit_rule, field_suggestions, score
+from .workbench_fields import current_rules, edit_rule, field_suggestions, score
 from .workbench_samples import parse_sample, read_sample, sample_paths, save_sample
 
 
@@ -186,6 +186,12 @@ def apply(pk, user, data, discovery=None):
             refuse("Confirm or dismiss every suggestion before submitting.")
         if any(draft.checked.get(k) != cfg.hash for k in ("create", "update")):
             refuse("Pass create and update dry runs on the current draft first.")
+        mapped = current_rules(cfg).keys() | set(cfg.consent.values())
+        missing = sorted(
+            target for target, field in draft.destination_fields.items() if field["required"] and target not in mapped
+        )
+        if missing:
+            refuse("Map the required destination fields before submitting: " + ", ".join(missing))
         for name in cfg.reference_trees:
             if any(r["origin"] == "unmapped" for r in coverage(cfg, name)):
                 refuse("Resolve uncovered source codes before submission.")
