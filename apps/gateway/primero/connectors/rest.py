@@ -143,6 +143,9 @@ class RestConnector:
         name = json.dumps([self.route_key, source_name, source_record_id], separators=(",", ":"))
         return uuid.uuid5(uuid_namespace(), name)
 
+    def create_body(self, data, remote):
+        return {**data, self.config.id_field: str(remote)}
+
     def run_step(self, step, payload, state):
         op = state.operation
         if step != STEP or not self.steps(op.type):
@@ -158,7 +161,7 @@ class RestConnector:
         if data.keys() & protected or (creating and cfg.id_field in protected):
             raise NeedsAction(NeedsActionCode.VALIDATION, "protected_rest_field")
         if creating:
-            data = {**data, cfg.id_field: remote}
+            data = self.create_body(data, remote)
         elif guarded := payload.get("complete_partial_only"):
             if not cfg.reconcile_path:
                 raise NeedsAction(NeedsActionCode.CONFIG_MISSING_TARGET, "rest_fill_requires_readback")

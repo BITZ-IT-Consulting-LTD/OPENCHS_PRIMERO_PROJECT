@@ -39,6 +39,14 @@ REFERRAL_PARAMS = frozenset(
 _NOT_COMPARED = frozenset({"id", "module_id", "unique_id", "_destroy"})
 
 
+def case_create_body(case_uuid, data):
+    return {"data": {**data, "id": str(case_uuid).lower()}}
+
+
+def referral_create_body(data):
+    return {"data": {key: value for key, value in data.items() if key in REFERRAL_PARAMS}}
+
+
 class CreateResult(enum.Enum):
     CREATED = "created"
     EXISTS = "exists"
@@ -186,7 +194,7 @@ class PrimeroClient:
             # A create stores it as inert embedded data; only a PATCH creates Incident records.
             raise errors.BadRequest("incident_details_on_create")
         require_subform_ids(data)
-        body = {"data": {**data, "id": str(case_uuid).lower()}}
+        body = case_create_body(case_uuid, data)
         try:
             self._request("POST", "cases", json=body)
         except errors.ConflictError:
@@ -202,8 +210,7 @@ class PrimeroClient:
         """
         if not (data.get("transitioned_to") or data.get("remote")):
             raise errors.BadRequest("referral_without_recipient")
-        body = {key: value for key, value in data.items() if key in REFERRAL_PARAMS}
-        response = self._request("POST", f"cases/{case_uuid}/referrals", json={"data": body})
+        response = self._request("POST", f"cases/{case_uuid}/referrals", json=referral_create_body(data))
         return _data(response) or {}
 
     def patch_case(self, case_uuid: UUID, data: dict) -> None:

@@ -7,6 +7,7 @@ from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.utils import timezone
 
+from primero.api.errors import field_issues
 from primero.api.parsers import MAX_JSON_DEPTH, nesting_depth
 from primero.api.serializers import CreateReferralSerializer, SendUpdateSerializer
 from primero.crypto.payload import cipher
@@ -16,6 +17,13 @@ from primero.models import SamplePayload
 
 OPERATIONS = {"create": CreateReferralSerializer, "update": SendUpdateSerializer}
 SAMPLE_LIFETIME = timedelta(days=1)
+
+
+class SampleEnvelopeError(MappingConfigError):
+    def __init__(self, payload, issues):
+        super().__init__(["The sample does not match the operation envelope."])
+        self.payload = payload
+        self.issues = issues
 
 
 def parse_sample(raw, kind, *, source_routing=False, profile=None):
@@ -33,7 +41,7 @@ def parse_sample(raw, kind, *, source_routing=False, profile=None):
         raise MappingConfigError(["Invalid synthetic JSON."]) from None
     serializer = OPERATIONS[kind](data=payload, context={"source_routing": source_routing, "profile": profile})
     if not serializer.is_valid():
-        raise MappingConfigError(["The sample does not match the operation envelope."])
+        raise SampleEnvelopeError(payload, field_issues(serializer.errors))
     return payload, serializer.validated_data
 
 
