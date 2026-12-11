@@ -19,7 +19,6 @@ from django.db.models.functions import Now
 
 from primero.api.errors import ApiError
 from primero.audit.writer import record
-from primero.connectors import connector_for
 from primero.crypto.binding import bind
 from primero.crypto.payload import cipher
 from primero.enums import (
@@ -37,7 +36,7 @@ from primero.mapping.engine import build_create, build_update, consent_issues
 from primero.models import ClientCredential, ConsentRecord, Operation, Referral
 
 from .queries import consent_body, get_referral, intake_body
-from .routes import legacy_route
+from .routes import choose_route, legacy_route, require_route, require_source_contract, route_connector, route_mapping
 
 log = logging.getLogger("primero.submission")
 
@@ -69,21 +68,29 @@ def _encrypt(bundle: dict, operation_id: uuid.UUID, case_uuid: uuid.UUID) -> tup
         raise ApiError(503, "not_ready") from None
 
 
-def check_create(body: dict) -> tuple[MappingConfig, list[dict]]:
+def check_create(body: dict, client=None) -> tuple[MappingConfig, list[dict]]:
     """Dry run of the create checks: the same mapping and rules as a real submission, nothing stored."""
-    cfg = active_mapping()
-    result = build_create(body, cfg, "LSR-VALIDATE")
+    route = choose_route(client, body["referral"]) if client else None
+    if route:
+        require_route(route, OperationType.CREATE_REFERRAL)
+        route_connector(route)
+    cfg = route_mapping(route) if route else active_mapping()
+    result = build_create(body, cfg, "LSR-VALIDATE", rest=is_rest(route))
     issues = [issue.as_dict() for issue in result.issues]
     return cfg, [
         {"path": "referral.service_code", "code": "inactive"} if i["code"] == "service_inactive" else i for i in issues
     ]
 
 
+def is_rest(route) -> bool:
+    return route is not None and route.destination.connector_type == "rest"
+
+
 def _nfc(value) -> str:
     return unicodedata.normalize("NFC", str(value))
 
 
-def _referral_id_for_intake(client: ClientCredential, raw: str) -> str:
+def _referral_id_for_intake(client: ClientCredential, raw: str, scope: int = 0) -> str:
     """The OPENCHS referral id as stored and used for the case UUID.
 
     New ids are NFC-normalised, so the same text typed or composed differently is one referral.
@@ -94,22 +101,23 @@ def _referral_id_for_intake(client: ClientCredential, raw: str) -> str:
     if normalised == raw:
         return raw
     stored = (
-        Referral.objects.filter(client=client, openchs_referral_id__in=[raw, normalised])
+        Referral.objects.filter(client=client, routing_scope=scope, openchs_referral_id__in=[raw, normalised])
         .values_list("openchs_referral_id", flat=True)
         .first()
     )
     return stored or normalised
 
 
-def _lock_case(client: ClientCredential, case_id: str) -> None:
+def _lock_case(client: ClientCredential, case_id: str, scope: int = 0) -> None:
     """Serialise intake for one (client, case id) until the transaction ends (section 6.3, one referral per case)."""
+    namespace = f"{client.pk}:{scope}" if scope else str(client.pk)
     with connection.cursor() as cursor:
         cursor.execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [f"referral-case:{client.pk}:{case_id}"]
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [f"referral-case:{namespace}:{case_id}"]
         )
 
 
-def _refuse_second_referral(client: ClientCredential, case_id: str, referral_id: str) -> None:
+def _refuse_second_referral(client: ClientCredential, case_id: str, referral_id: str, scope: int = 0) -> None:
     """One live referral per OPENCHS case until re-referral is defined: a second one would open a second Primero case.
 
     A referral whose create operations were all cancelled never reached Primero and does not count.
@@ -119,7 +127,7 @@ def _refuse_second_referral(client: ClientCredential, case_id: str, referral_id:
         status=OperationStatus.CANCELLED
     )
     existing = (
-        Referral.objects.filter(client=client, openchs_case_id=case_id)
+        Referral.objects.filter(client=client, routing_scope=scope, openchs_case_id=case_id)
         .exclude(openchs_referral_id=referral_id)
         .filter(Exists(live_create))
         .order_by("created_at")
@@ -134,20 +142,25 @@ def _refuse_second_referral(client: ClientCredential, case_id: str, referral_id:
 
 
 def submit_create_referral(client: ClientCredential, idempotency_key: str, body: dict) -> SubmissionResult:
+    referral_in = body["referral"]
+    explicit_route = choose_route(client, referral_in)
+    scope = explicit_route.pk if explicit_route else 0
     fp = fingerprint(body)
-    replay = _replay(client, idempotency_key, fp)
+    replay = _replay(client, idempotency_key, fp, scope)
     if replay:
         return replay
 
-    cfg = active_mapping()
-    referral_in = body["referral"]
+    if explicit_route:
+        require_route(explicit_route, OperationType.CREATE_REFERRAL)
+    cfg = route_mapping(explicit_route) if explicit_route else active_mapping()
+    rest = is_rest(explicit_route)
     service = cfg.services.get(referral_in["service_code"])
-    if not service or not service["active"]:
+    if not rest and (not service or not service["active"]):
         raise ApiError(422, "service_inactive", [{"path": "referral.service_code", "code": "inactive"}])
 
     agent = referral_in["initiated_by"]
     referral_ref = new_referral_ref()
-    result = build_create(body, cfg, referral_ref)
+    result = build_create(body, cfg, referral_ref, rest=rest)
     if not result.ok:
         record(
             "validation_rejected",
@@ -157,9 +170,9 @@ def submit_create_referral(client: ClientCredential, idempotency_key: str, body:
         )
         raise ApiError(422, "validation_failed", [issue.as_dict() for issue in result.issues])
 
-    openchs_referral_id = _referral_id_for_intake(client, referral_in["openchs_referral_id"])
+    openchs_referral_id = _referral_id_for_intake(client, referral_in["openchs_referral_id"], scope)
     case_id = _nfc(body["case"]["id"])
-    connector = connector_for()
+    connector = route_connector(explicit_route)
     case_uuid = connector.remote_id(client.name, openchs_referral_id)
     operation_id = uuid.uuid4()
     ciphertext, key_id = _encrypt(result.payload_bundle, operation_id, case_uuid)
@@ -177,14 +190,17 @@ def submit_create_referral(client: ClientCredential, idempotency_key: str, body:
     }
     try:
         with transaction.atomic():
-            _lock_case(client, case_id)
-            _refuse_second_referral(client, case_id, openchs_referral_id)
-            route = legacy_route(client, referral_in["service_code"])
-            resubmission = _cancelled_referral(client, openchs_referral_id)
+            route = (
+                require_route(explicit_route, OperationType.CREATE_REFERRAL, locked=True) if explicit_route else None
+            )
+            _lock_case(client, case_id, scope)
+            _refuse_second_referral(client, case_id, openchs_referral_id, scope)
+            route = route or legacy_route(client, referral_in["service_code"])
+            resubmission = _cancelled_referral(client, openchs_referral_id, scope)
             if resubmission:
                 # Same deterministic case UUID and the same referral_ref: the earlier create was cancelled
                 # before any case existed. The referral notes must name the ref OPENCHS already holds.
-                result = build_create(body, cfg, resubmission.referral_ref)
+                result = build_create(body, cfg, resubmission.referral_ref, rest=rest)
                 ciphertext, key_id = _encrypt(result.payload_bundle, operation_id, case_uuid)
                 Referral.objects.filter(pk=resubmission.pk).update(
                     openchs_case_id=case_id,
@@ -199,6 +215,7 @@ def submit_create_referral(client: ClientCredential, idempotency_key: str, body:
                 referral = Referral.objects.create(
                     referral_ref=referral_ref,
                     client=client,
+                    routing_scope=scope,
                     openchs_case_id=case_id,
                     openchs_referral_id=openchs_referral_id,
                     service_code=referral_in["service_code"],
@@ -213,6 +230,7 @@ def submit_create_referral(client: ClientCredential, idempotency_key: str, body:
                 referral=referral,
                 client=client,
                 type=OperationType.CREATE_REFERRAL,
+                routing_scope=scope,
                 route=route,
                 destination_id=route.destination_id,
                 idempotency_key=idempotency_key,
@@ -256,10 +274,10 @@ def submit_create_referral(client: ClientCredential, idempotency_key: str, body:
             )
     except IntegrityError as exc:
         # A concurrent request with the same key won the race: answer with its result.
-        replay = _replay(client, idempotency_key, fp)
+        replay = _replay(client, idempotency_key, fp, scope)
         if replay:
             return replay
-        if _constraint(exc) == "uq_referral_client_ref":
+        if _constraint(exc) in ("uq_referral_client_ref", "uq_referral_case_uuid_original"):
             raise ApiError(
                 409, "duplicate_referral", [{"path": "referral.openchs_referral_id", "code": "already_submitted"}]
             ) from None
@@ -272,8 +290,9 @@ def submit_create_referral(client: ClientCredential, idempotency_key: str, body:
 def submit_update(client: ClientCredential, referral_ref: str, idempotency_key: str, body: dict) -> SubmissionResult:
     """Intake of Send Update (sections 6.3, 8.6). Same idempotency and error rules as Create Referral."""
     referral = get_referral(client, referral_ref)
+    scope = referral.routing_scope
     fp = fingerprint({"referral_ref": referral_ref, "body": body})
-    replay = _replay(client, idempotency_key, fp)
+    replay = _replay(client, idempotency_key, fp, scope)
     if replay:
         return replay
     if consent_blocks_updates(referral):
@@ -289,10 +308,20 @@ def submit_update(client: ClientCredential, referral_ref: str, idempotency_key: 
     if referral.linkage_state != LinkageState.REFERRED:
         raise ApiError(409, "referral_not_linked")
 
-    cfg = active_mapping()
+    route = referral.route if scope else None
     update = body["update"]
+    if route:
+        require_source_contract(client)
+        for supplied in (update.get("route_code"), update.get("service_code")):
+            if supplied and supplied != route.code:
+                raise ApiError(422, "service_inactive", [{"path": "update.route_code", "code": "mismatch"}])
+        require_route(route, OperationType.SEND_UPDATE)
+    elif update.get("route_code"):
+        raise ApiError(422, "service_inactive", [{"path": "update.route_code", "code": "inactive"}])
+    cfg = route_mapping(route) if route else active_mapping()
+    connector = route_connector(route)
     agent = update["initiated_by"]
-    result = build_update(body, cfg)
+    result = build_update(body, cfg, rest=is_rest(route))
     if not result.ok:
         record(
             "validation_rejected",
@@ -307,7 +336,9 @@ def submit_update(client: ClientCredential, referral_ref: str, idempotency_key: 
     ciphertext, key_id = _encrypt(result.payload_bundle, operation_id, referral.primero_case_uuid)
     try:
         with transaction.atomic():
-            # Lock the referral first: operation `seq` is allocated at insert, so updates for one
+            if route:
+                require_route(route, OperationType.SEND_UPDATE, locked=True)
+            # Lock the referral before scheduling the update: operation `seq` is allocated at insert, so updates for one
             # referral are numbered in the order they commit (section 11.3), and a consent decision that
             # committed meanwhile is seen here.
             referral = Referral.objects.select_for_update().get(pk=referral.pk)
@@ -318,13 +349,14 @@ def submit_update(client: ClientCredential, referral_ref: str, idempotency_key: 
                 referral=referral,
                 client=client,
                 type=OperationType.SEND_UPDATE,
+                routing_scope=scope,
                 route_id=referral.route_id,
                 destination_id=referral.destination_id,
                 update_type=update["type"],
                 idempotency_key=idempotency_key,
                 request_fingerprint=fp,
                 status=OperationStatus.QUEUED,
-                step=connector_for().steps(OperationType.SEND_UPDATE)[0],
+                step=connector.steps(OperationType.SEND_UPDATE)[0],
                 mapping_version=cfg.version,
                 mapping_hash=cfg.hash,
                 payload_ciphertext=ciphertext,
@@ -351,7 +383,7 @@ def submit_update(client: ClientCredential, referral_ref: str, idempotency_key: 
             if update["type"] == UpdateType.COMPLETE_PARTIAL and referral.partial:
                 Referral.objects.filter(pk=referral.pk).update(partial=False)
     except IntegrityError:
-        replay = _replay(client, idempotency_key, fp)
+        replay = _replay(client, idempotency_key, fp, scope)
         if replay:
             return replay
         raise
@@ -369,11 +401,16 @@ def consent_blocks_updates(referral: Referral) -> bool:
     return referral.consent_status in CONSENT_STOPS_UPDATES and not has_vital_interests_override(referral)
 
 
-def _cancelled_referral(client: ClientCredential, openchs_referral_id: str) -> Referral | None:
+def _cancelled_referral(client: ClientCredential, openchs_referral_id: str, scope: int = 0) -> Referral | None:
     """A referral whose create operations were all cancelled before any Primero case existed (resubmission)."""
     referral = (
         Referral.objects.select_for_update()
-        .filter(client=client, openchs_referral_id=openchs_referral_id, linkage_state=LinkageState.PENDING)
+        .filter(
+            client=client,
+            routing_scope=scope,
+            openchs_referral_id=openchs_referral_id,
+            linkage_state=LinkageState.PENDING,
+        )
         .first()
     )
     if referral is None:
@@ -397,7 +434,9 @@ def record_consent(client: ClientCredential, referral_ref: str, idempotency_key:
     """Record a consent decision after the referral (v2.9 7.3, design 6.3). Never recalls delivered data."""
     referral = get_referral(client, referral_ref)
     fp = fingerprint({"referral_ref": referral_ref, "consent": body})
-    existing = ConsentRecord.objects.filter(client=client, idempotency_key=idempotency_key).first()
+    existing = ConsentRecord.objects.filter(
+        client=client, routing_scope=referral.routing_scope, idempotency_key=idempotency_key
+    ).first()
     if existing:
         if existing.request_fingerprint != fp:
             raise ApiError(422, "idempotency_key_reused")
@@ -431,6 +470,7 @@ def record_consent(client: ClientCredential, referral_ref: str, idempotency_key:
             rec = ConsentRecord.objects.create(
                 referral=referral,
                 client=client,
+                routing_scope=referral.routing_scope,
                 idempotency_key=idempotency_key,
                 request_fingerprint=fp,
                 status=body["status"],
@@ -455,8 +495,12 @@ def record_consent(client: ClientCredential, referral_ref: str, idempotency_key:
                 },
             )
     except IntegrityError:
-        existing = ConsentRecord.objects.filter(client=client, idempotency_key=idempotency_key).first()
-        if existing and existing.request_fingerprint == fp:
+        existing = ConsentRecord.objects.filter(
+            client=client, routing_scope=referral.routing_scope, idempotency_key=idempotency_key
+        ).first()
+        if existing:
+            if existing.request_fingerprint != fp:
+                raise ApiError(422, "idempotency_key_reused") from None
             return SubmissionResult(consent_body(existing.referral, existing), 200)
         raise
     return SubmissionResult(consent_body(referral, rec), 200)
@@ -503,9 +547,11 @@ def _cancel_pending_updates(referral: Referral, agent: str, client: ClientCreden
     return len(ops)
 
 
-def _replay(client, idempotency_key, fp) -> SubmissionResult | None:
+def _replay(client, idempotency_key, fp, scope=0) -> SubmissionResult | None:
     existing = (
-        Operation.objects.select_related("referral").filter(client=client, idempotency_key=idempotency_key).first()
+        Operation.objects.select_related("referral")
+        .filter(client=client, routing_scope=scope, idempotency_key=idempotency_key)
+        .first()
     )
     if existing is None:
         return None

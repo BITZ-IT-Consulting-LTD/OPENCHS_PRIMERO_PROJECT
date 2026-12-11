@@ -250,7 +250,9 @@ def submit(api, ref="R-000123", key="idem-key-0001"):
 
 
 def make_due():
-    CallbackOutbox.objects.filter(status="pending").update(next_attempt_at=timezone.now() - timedelta(seconds=1))
+    from django.db.models.functions import Now
+
+    CallbackOutbox.objects.filter(status="pending").update(next_attempt_at=Now() - timedelta(seconds=1))
 
 
 def test_callback_is_off_by_default(api):

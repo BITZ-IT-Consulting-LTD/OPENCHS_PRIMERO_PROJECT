@@ -190,6 +190,7 @@ def event_body(event: StatusEvent) -> dict:
         "event_id": str(event.event_uid),
         "occurred_at": event.occurred_at.isoformat(),
         "openchs_referral_id": op.referral.openchs_referral_id,
+        **({"destination": event.destination_id or op.destination_id} if op.routing_scope else {}),
     }
 
 

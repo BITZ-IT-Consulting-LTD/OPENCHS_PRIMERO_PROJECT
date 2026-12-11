@@ -11,6 +11,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from primero.audit.writer import record
+from primero.enums import OperationType
 from primero.mapping import activation
 from primero.mapping.config import MappingConfigError, build_mapping
 from primero.mapping.engine import build_create, build_update
@@ -30,12 +31,21 @@ def snapshot(digest):
 
 
 @transaction.atomic
-def start(user):
-    cfg = activation.active_mapping()
+def start(user, route=None):
+    pointer = activation.active_pointer(route.pk) if route else None
+    cfg = activation.load_snapshot(pointer["hash"]) if pointer else activation.active_mapping()
     raw = yaml.safe_load(base64.b64decode(snapshot(cfg.hash)["yaml"]))
     for table, tree in cfg.reference_trees.items():
         raw["lookup_options"][table].update(source=tree["source"], version=tree["version"])
-    draft = MappingDraft.objects.create(base_hash=cfg.hash, editor=user, content=yaml.safe_dump(raw))
+    if route and not pointer:
+        raw["lookup_options"] = {}
+    draft = MappingDraft.objects.create(
+        base_hash=cfg.hash,
+        route=route,
+        route_base_hash=pointer["hash"] if pointer else "",
+        editor=user,
+        content=yaml.safe_dump(raw),
+    )
     audit(draft, user, "start")
     return draft
 
@@ -64,16 +74,17 @@ def destination_options(cfg, schema):
     return result
 
 
-def dry_run(cfg, kind, sample):
+def dry_run(cfg, kind, sample, *, route=None):
     if kind not in ("create", "update"):
         refuse("Choose create or update.")
     if not sample:
         file = "create_referral.json" if kind == "create" else "send_update.json"
         sample = (Path(settings.BASE_DIR) / "docs/examples" / file).read_text(encoding="utf-8")
-    _, payload = parse_sample(sample.encode("utf-8"), kind)
+    _, payload = parse_sample(sample.encode("utf-8"), kind, source_routing=route is not None)
+    rest = route is not None and route.destination.connector_type == "rest"
     if kind == "create":
-        return build_create(payload, cfg, "SYNTHETIC-PREVIEW", trace=True)
-    return build_update(payload, cfg, trace=True)
+        return build_create(payload, cfg, "SYNTHETIC-PREVIEW", trace=True, rest=rest)
+    return build_update(payload, cfg, trace=True, rest=rest)
 
 
 @transaction.atomic
@@ -82,6 +93,15 @@ def apply(pk, user, data, discovery=None):
     if str(draft.revision) != data.get("revision"):
         refuse("Draft changed. Reload before editing.")
     action = data.get("action")
+    required_runs = ("create", "update")
+    if draft.route_id:
+        required_runs = tuple(
+            kind
+            for kind, operation in zip(
+                required_runs, (OperationType.CREATE_REFERRAL, OperationType.SEND_UPDATE), strict=False
+            )
+            if operation in draft.route.operation_types
+        )
     approval = action in ("approve", "reject")
     if not user.has_perm("primero.approve_mappingdraft" if approval else "primero.change_mappingdraft"):
         raise PermissionDenied
@@ -102,8 +122,8 @@ def apply(pk, user, data, discovery=None):
             if ref_id.isascii() and ref_id.isdecimal() and len(ref_id) < 19
             else None
         )
-        if ref is None:
-            refuse("Choose a reference version.")
+        if ref is None or (draft.route_id and ref.source_id != draft.route.source_id):
+            refuse("Choose a reference version from the route source.")
         content.setdefault("lookup_options", {})[table] = {
             "reference_set": ref.name,
             "source": ref.source.name,
@@ -176,7 +196,7 @@ def apply(pk, user, data, discovery=None):
             if not saved:
                 refuse("Upload a synthetic sample of this operation first.")
             sample = json.dumps(read_sample(saved))
-        result = dry_run(cfg, kind, sample)
+        result = dry_run(cfg, kind, sample, route=draft.route)
         if result.ok:
             draft.checked[kind] = cfg.hash
         else:
@@ -184,8 +204,10 @@ def apply(pk, user, data, discovery=None):
     elif action == "submit":
         if draft.reviews.filter(confirmed_at=None).exists():
             refuse("Confirm or dismiss every suggestion before submitting.")
-        if any(draft.checked.get(k) != cfg.hash for k in ("create", "update")):
-            refuse("Pass create and update dry runs on the current draft first.")
+        if any(draft.checked.get(k) != cfg.hash for k in required_runs):
+            if not draft.route_id:
+                refuse("Pass create and update dry runs on the current draft first.")
+            refuse("Pass dry runs for all enabled operation types on the current draft first.")
         mapped = current_rules(cfg).keys() | set(cfg.consent.values())
         missing = sorted(
             target for target, field in draft.destination_fields.items() if field["required"] and target not in mapped
@@ -197,7 +219,7 @@ def apply(pk, user, data, discovery=None):
                 refuse("Resolve uncovered source codes before submission.")
         draft.state = "submitted"
     elif action == "approve":
-        if any(draft.checked.get(k) != cfg.hash for k in ("create", "update")):
+        if any(draft.checked.get(k) != cfg.hash for k in required_runs):
             refuse("The mapping changed since it was checked. Return it to the editor.")
         if draft.editor_id == user.pk and activation.is_production():
             refuse("A different approver is required.")
@@ -207,7 +229,8 @@ def apply(pk, user, data, discovery=None):
             csvs,
             by=draft.editor.get_username(),
             approved_by=user.get_username(),
-            expected_base=draft.base_hash,
+            expected_base=draft.route_base_hash if draft.route_id else draft.base_hash,
+            route_id=draft.route_id,
         )
         draft.state = "active"
         draft.activated_hash = new["hash"]

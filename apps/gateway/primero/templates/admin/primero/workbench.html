@@ -18,8 +18,10 @@
 </form></section>{% endif %}</div>
 <details><summary>Diff against the active mapping</summary><pre>{{ diff|default:"No changes" }}</pre></details>
 {% if perms.primero.approve_mappingdraft %}
+{% if draft.route_id %}<p>Route {{ draft.route.source }} / {{ draft.route.code }} / {{ draft.route.destination }}</p>
+{% if history %}<p><a href="{% url 'gateway-mapping-export' %}?route={{ draft.route_id }}">Export route mapping</a></p>{% endif %}{% endif %}
 <details><summary>Mapping history and rollback</summary>
-{% for h in history %}<form method="post" action="{% url 'gateway-mapping-rollback' %}">{% csrf_token %}<input type="hidden" name="hash" value="{{ h.hash }}">
+{% for h in history %}<form method="post" action="{% url 'gateway-mapping-rollback' %}">{% csrf_token %}<input type="hidden" name="hash" value="{{ h.hash }}">{% if draft.route_id %}<input type="hidden" name="route" value="{{ draft.route_id }}">{% endif %}
 {{ h.version }} · {{ h.hash|slice:":12" }} · {{ h.action }} <button>Roll back to this snapshot</button></form>{% endfor %}
 </details>{% endif %}
 {% if editable %}<form method="post" enctype="multipart/form-data">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}">

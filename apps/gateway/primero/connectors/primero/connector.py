@@ -17,8 +17,9 @@ _STEPS = {
 class PrimeroConnector:
     capabilities = frozenset({"create_referral", "send_update", "progress", "reconcile", "discover", "verify"})
 
-    def __init__(self, client=None):
+    def __init__(self, client=None, route_key=None):
         self._client = client
+        self._route_key = route_key
 
     @cached_property
     def client(self):
@@ -50,6 +51,14 @@ class PrimeroConnector:
         self.handlers[state.operation.type][0](state, payload)
 
     def remote_id(self, source_name, source_record_id):
+        if self._route_key:
+            import json
+            import uuid
+
+            from primero.identifiers import uuid_namespace
+
+            name = json.dumps([self._route_key, source_name, source_record_id], separators=(",", ":"))
+            return uuid.uuid5(uuid_namespace(), name)
         return primero_case_uuid(source_name, source_record_id)
 
     def discover(self, module_id):

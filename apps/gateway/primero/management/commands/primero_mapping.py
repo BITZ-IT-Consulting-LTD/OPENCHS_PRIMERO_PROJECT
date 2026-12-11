@@ -74,7 +74,9 @@ class Command(BaseCommand):
         back = sub.add_parser("rollback", help="Re-activate an earlier snapshot.")
         back.add_argument("--to", help="Hash (prefix) to roll back to; default: the previous one.")
         back.add_argument("--by", help="Who rolls back (default: the operating-system user).")
-        sub.add_parser("history", help="List activations and rollbacks.")
+        history = sub.add_parser("history", help="List activations and rollbacks.")
+        for command in (act, back, history):
+            command.add_argument("--route", type=int, help="Route ID. Omit for the default mapping.")
         sheet = sub.add_parser("worksheet", help="Write a table as a CSV to fill in Excel.")
         sheet.add_argument("table")
         sheet.add_argument("--out", required=True)
@@ -99,7 +101,9 @@ class Command(BaseCommand):
         path = options.get("file") or settings.PRIMERO["MAPPING_FILE"]
         by = actor_name(options.get("by"))
         try:
-            result = activation.activate(path, by=by, approved_by=options.get("approved_by"))
+            result = activation.activate(
+                path, by=by, approved_by=options.get("approved_by"), route_id=options.get("route")
+            )
         except MappingConfigError as exc:
             self.stdout.write("REFUSED")
             for problem in exc.problems:
@@ -116,15 +120,18 @@ class Command(BaseCommand):
 
     def do_rollback(self, options):
         try:
-            result = activation.rollback(by=actor_name(options.get("by")), to=options.get("to"))
+            result = activation.rollback(
+                by=actor_name(options.get("by")), to=options.get("to"), route_id=options.get("route")
+            )
         except MappingConfigError as exc:
             raise CommandError(str(exc)) from None
         self.stdout.write(f"rolled back to {result['version']} ({result['hash'][:12]})")
 
     def do_history(self, options):
-        pointer = activation.active_pointer()
+        route_id = options.get("route")
+        pointer = activation.active_pointer(route_id)
         self.stdout.write(f"active: {pointer['hash'][:12] if pointer else 'none'}")
-        for entry in activation.history():
+        for entry in activation.history(route_id):
             self.stdout.write(activation.format_entry(entry))
 
     def do_check(self, options):

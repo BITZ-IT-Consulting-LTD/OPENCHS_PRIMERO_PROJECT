@@ -1,12 +1,17 @@
 """Inbound API views (System Design Document, section 6). Thin: validation and use cases live elsewhere."""
 
+from django.conf import settings
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from primero.enums import OperationType
 from primero.health import detail_allowed, health_status
+from primero.mapping import activation
 from primero.mapping.drift import sending_blocked
+from primero.models import Route
 from primero.services import queries
+from primero.services.routes import require_source_contract
 from primero.services.submission import (
     active_mapping,
     check_create,
@@ -39,6 +44,39 @@ class ServicesView(APIView):
     """Services OPENCHS may offer on the Refer screen."""
 
     def get(self, request):
+        source = request.user.credential
+        if source.routing_enabled:
+            require_source_contract(source)
+            routes = (
+                Route.objects.filter(
+                    source=source,
+                    enabled=True,
+                    legacy=False,
+                    destination__enabled=True,
+                    destination__environment=settings.PRIMERO["ENVIRONMENT"],
+                    operation_types__contains=[OperationType.CREATE_REFERRAL],
+                )
+                .select_related("destination")
+                .exclude(approved_by="")
+                .exclude(data_sharing_reference="")
+                .order_by("code")
+            )
+            services = []
+            for route in routes:
+                pointer = activation.active_pointer(route.pk)
+                if not pointer:
+                    continue
+                services.append(
+                    {
+                        "code": route.code,
+                        "name": route.code,
+                        "label": route.code,
+                        "active": True,
+                        "destination": route.destination_id,
+                        "mapping_version": pointer["version"],
+                    }
+                )
+            return Response({"mapping_version": None, "version": None, "services": services})
         cfg = active_mapping()
         services = [
             {"code": code, "name": s["label"], "label": s["label"], "active": s["active"]}
@@ -50,7 +88,8 @@ class ServicesView(APIView):
 class ReferralsView(APIView):
     def post(self, request):
         key = idempotency_key(request)
-        serializer = CreateReferralSerializer(data=request.data)
+        source = request.user.credential
+        serializer = CreateReferralSerializer(data=request.data, context={"source_routing": source.routing_enabled})
         serializer.is_valid(raise_exception=True)
         result = submit_create_referral(request.user.credential, key, serializer.validated_data)
         return Response(result.body, status=result.http_status)
@@ -60,17 +99,23 @@ class ValidateReferralView(APIView):
     """Dry run of POST /referrals: every problem in one 200 answer, nothing stored, queued or sent."""
 
     def post(self, request):
-        cfg = active_mapping()
-        serializer = CreateReferralSerializer(data=request.data)
+        source = request.user.credential
+        cfg = None if source.routing_enabled else active_mapping()
+        serializer = CreateReferralSerializer(data=request.data, context={"source_routing": source.routing_enabled})
         if serializer.is_valid():
-            cfg, issues = check_create(serializer.validated_data)
+            try:
+                cfg, issues = check_create(serializer.validated_data, source)
+            except ApiError as exc:
+                if exc.error_code != "service_inactive":
+                    raise
+                issues = exc.fields
         else:
             issues = field_issues(serializer.errors)
         return Response(
             {
                 "valid": not issues,
-                "mapping_version": cfg.version,
-                "sending_blocked": sending_blocked(),
+                "mapping_version": cfg.version if cfg else None,
+                "sending_blocked": sending_blocked() if not source.routing_enabled else False,
                 "issues": issues,
             }
         )

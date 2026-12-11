@@ -160,12 +160,14 @@ def map_rule(ctx: dict, rule, cfg: MappingConfig, lookup_trace: list[dict] | Non
     raise UnmappedValue(present[0][0])
 
 
-def build_create(body: dict, cfg: MappingConfig, referral_ref: str, *, trace: bool = False) -> MappingResult:
+def build_create(
+    body: dict, cfg: MappingConfig, referral_ref: str, *, trace: bool = False, rest: bool = False
+) -> MappingResult:
     lookup_trace = [] if trace else None
     referral = body["referral"]
     ctx = {"referral": referral, "case": body["case"]}
     required = profile_required(cfg, referral)
-    case_data: dict = {"module_id": cfg.module_id}
+    case_data: dict = {} if rest else {"module_id": cfg.module_id}
     issues: list[Issue] = []
     sources: dict[str, str] = {}
 
@@ -191,7 +193,10 @@ def build_create(body: dict, cfg: MappingConfig, referral_ref: str, *, trace: bo
         if not is_blank(value):
             case_data[rule.target] = value
 
-    issues += _consent(referral, cfg, case_data)
+    if rest:
+        issues += consent_issues(referral["consent"], "referral.consent")
+    else:
+        issues += _consent(referral, cfg, case_data)
     issues += _age_dob_issues(case_data, {t: source_paths(src)[-1] for t, src in sources.items()})
 
     reported = {issue.path for issue in issues}
@@ -215,13 +220,17 @@ def build_create(body: dict, cfg: MappingConfig, referral_ref: str, *, trace: bo
         if isinstance(rows, list) and rows and isinstance(rows[0], dict) and "unique_id" in rows[0]
     }
     service = cfg.services.get(referral["service_code"])
-    if not service or not service["active"]:
+    if not rest and (not service or not service["active"]):
         issues.append(Issue("referral.service_code", "service_inactive"))
     bundle = {
         "case": {"data": case_data},
         "referral": {"data": build_referral_part(referral, service, referral_ref, cfg) if service else None},
         "readback_fields": ["case_id_display"],
     }
+    if rest:
+        bundle = {"body": case_data}
+        if not case_data and not issues:
+            issues.append(Issue("case", "required"))
     return MappingResult(
         payload_bundle=bundle,
         issues=issues,
@@ -311,7 +320,7 @@ def _update_consent(consent: dict | None) -> list[Issue]:
     return issues + [Issue("consent.status", "consent_withdrawn")]
 
 
-def build_update(body: dict, cfg: MappingConfig, *, trace: bool = False) -> MappingResult:
+def build_update(body: dict, cfg: MappingConfig, *, trace: bool = False, rest: bool = False) -> MappingResult:
     """Map a Send Update request to a PATCH payload (section 8.6).
 
     Only fields that an approved case rule maps may be sent. Rules that depend on the
@@ -345,7 +354,7 @@ def build_update(body: dict, cfg: MappingConfig, *, trace: bool = False) -> Mapp
     for key in sorted(case):
         if key in denied:
             issues.append(Issue(f"case.{key}", "protected_field"))
-        elif key not in allowed:
+        elif not rest and key not in allowed:
             issues.append(Issue(f"case.{key}", "not_updatable"))
 
     data: dict = {}
@@ -372,7 +381,7 @@ def build_update(body: dict, cfg: MappingConfig, *, trace: bool = False) -> Mapp
 
     issues += _age_dob_issues(data, {rule.target: source_paths(rule.source)[0] for rule in rules})
 
-    if update["type"] == "correction" and not is_blank(update.get("reason")):
+    if not rest and update["type"] == "correction" and not is_blank(update.get("reason")):
         notes_target = next((r.target for r in rules if r.transform.startswith("note_entry")), None)
         if notes_target is None:
             issues.append(Issue("update.reason", "config_missing_target"))
@@ -393,6 +402,8 @@ def build_update(body: dict, cfg: MappingConfig, *, trace: bool = False) -> Mapp
         # The executor sets these only while empty in Primero (fill, never overwrite).
         "complete_partial_only": sorted(set(data) & identity) if fill_only else [],
     }
+    if rest:
+        bundle = {"body": data, "complete_partial_only": bundle["complete_partial_only"]}
     return MappingResult(
         payload_bundle=bundle,
         issues=list(dict.fromkeys(issues)),

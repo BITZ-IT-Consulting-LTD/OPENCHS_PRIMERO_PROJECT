@@ -18,7 +18,7 @@ OPERATIONS = {"create": CreateReferralSerializer, "update": SendUpdateSerializer
 SAMPLE_LIFETIME = timedelta(days=1)
 
 
-def parse_sample(raw, kind):
+def parse_sample(raw, kind, *, source_routing=False):
     if kind not in OPERATIONS:
         raise MappingConfigError(["Choose create or update."])
     if (
@@ -31,7 +31,7 @@ def parse_sample(raw, kind):
         payload = json.loads(raw.decode("utf-8"), parse_constant=reject_constant)
     except (ValueError, RecursionError):
         raise MappingConfigError(["Invalid synthetic JSON."]) from None
-    serializer = OPERATIONS[kind](data=payload)
+    serializer = OPERATIONS[kind](data=payload, context={"source_routing": source_routing})
     if not serializer.is_valid():
         raise MappingConfigError(["The sample does not match the operation envelope."])
     return payload, serializer.validated_data
@@ -42,7 +42,7 @@ def reject_constant(_):
 
 
 def save_sample(draft, kind, raw):
-    payload, _ = parse_sample(raw, kind)
+    payload, _ = parse_sample(raw, kind, source_routing=draft.route_id is not None)
     data, key = cipher().encrypt({"draft": draft.pk, "kind": kind, "payload": payload})
     SamplePayload.objects.update_or_create(
         draft=draft,

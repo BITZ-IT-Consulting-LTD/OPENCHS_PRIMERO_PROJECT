@@ -2,9 +2,9 @@
 
 Runs as its own container (`manage.py primero_worker`). Each tick: heartbeat, move
 expired leases to `unresolved`, ask the circuit breaker how much may be sent, claim
-due operations with SELECT ... FOR UPDATE SKIP LOCKED and run them. Nothing is
-claimed while the mapping file is invalid or the drift check found drift that stops everything;
-drift that affects only some operations holds just those (section 8.4.5). After an outage the
+due operations with SELECT ... FOR UPDATE SKIP LOCKED and run them. An invalid default
+mapping or blocking drift holds legacy work. Configured routes use their queued snapshots.
+Drift that affects only some operations holds just those (section 8.4.5). After an outage the
 backlog drains at a limited rate (section 10.6).
 """
 
@@ -66,9 +66,10 @@ class Worker:
         try:
             cfg = get_mapping()
         except (MappingConfigError, OSError):
-            log.error("mapping file invalid: not claiming work (see primero_check)")
-            return 0
-        drift.run_if_due(self.connector, cfg, self.worker_id)
+            log.error("legacy mapping file invalid: pausing the legacy destination (see primero_check)")
+            cfg = None
+        if cfg is not None:
+            drift.run_if_due(self.connector, cfg, self.worker_id)
         alert_eval.run_if_due()
         blocked = drift.sending_blocked()
         if blocked != self._drift_blocked:
@@ -79,9 +80,13 @@ class Worker:
                 log.info("drift cleared: claiming work again")
         processed = 0
         legacy = Destination.objects.filter(pk=LEGACY_DESTINATION).first()
-        if not blocked and (legacy is None or legacy.enabled):
+        if cfg is not None and not blocked and (legacy is None or legacy.enabled):
             processed += self._deliver_to(self.connector, cfg, LEGACY_DESTINATION, drift.blocking_findings())
-        destinations = Destination.objects.filter(enabled=True).exclude(pk=LEGACY_DESTINATION).order_by("pk")
+        destinations = (
+            Destination.objects.filter(enabled=True, environment=settings.PRIMERO["ENVIRONMENT"])
+            .exclude(pk=LEGACY_DESTINATION)
+            .order_by("pk")
+        )
         for destination in destinations:
             config = ready_connection(destination)
             if config is None:

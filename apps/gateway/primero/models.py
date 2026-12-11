@@ -37,6 +37,10 @@ class ClientCredential(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=100, unique=True)
+    display_name = models.CharField(max_length=100, blank=True)
+    environment = models.CharField(max_length=24, blank=True)
+    routing_enabled = models.BooleanField(default=False)
+    contract_version = models.PositiveSmallIntegerField(default=1)
     key_prefix = models.CharField(max_length=8, unique=True)
     key_hash = models.CharField(max_length=64)
     allowed_ips = ArrayField(models.GenericIPAddressField(), default=list, blank=True)
@@ -97,6 +101,7 @@ class Referral(models.Model):
     client = models.ForeignKey(ClientCredential, on_delete=models.PROTECT, related_name="referrals")
     destination = models.ForeignKey(Destination, null=True, on_delete=models.PROTECT)
     route = models.ForeignKey(Route, on_delete=models.PROTECT, null=True)
+    routing_scope = models.PositiveBigIntegerField(default=0, editable=False)
     openchs_case_id = models.CharField(max_length=64, db_index=True)
     openchs_referral_id = models.CharField(max_length=64)
     service_code = models.CharField(max_length=64)
@@ -128,7 +133,9 @@ class Referral(models.Model):
     class Meta:
         db_table = "primero_referral"
         constraints = [
-            models.UniqueConstraint(fields=["client", "openchs_referral_id"], name="uq_referral_client_ref"),
+            models.UniqueConstraint(
+                fields=["client", "routing_scope", "openchs_referral_id"], name="uq_referral_client_ref"
+            ),
             # Re-referrals share the original case UUID; only original referrals must be unique.
             models.UniqueConstraint(
                 fields=["primero_case_uuid"],
@@ -147,6 +154,7 @@ class ConsentRecord(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     referral = models.ForeignKey(Referral, on_delete=models.PROTECT, related_name="consent_records")
     client = models.ForeignKey(ClientCredential, on_delete=models.PROTECT, related_name="consent_records")
+    routing_scope = models.PositiveBigIntegerField(default=0, editable=False)
     idempotency_key = models.CharField(max_length=100)
     request_fingerprint = models.CharField(max_length=64)
     status = models.CharField(max_length=16, choices=ConsentStatus.choices)
@@ -159,7 +167,9 @@ class ConsentRecord(models.Model):
     class Meta:
         db_table = "primero_consent_record"
         constraints = [
-            models.UniqueConstraint(fields=["client", "idempotency_key"], name="uq_consent_client_key"),
+            models.UniqueConstraint(
+                fields=["client", "routing_scope", "idempotency_key"], name="uq_consent_client_key"
+            ),
         ]
         indexes = [models.Index(fields=["referral", "created_at"], name="ix_consent_referral")]
 
@@ -177,6 +187,7 @@ class Operation(models.Model):
     client = models.ForeignKey(ClientCredential, on_delete=models.PROTECT, related_name="operations")
     destination = models.ForeignKey(Destination, null=True, on_delete=models.PROTECT)
     route = models.ForeignKey(Route, on_delete=models.PROTECT, null=True)
+    routing_scope = models.PositiveBigIntegerField(default=0, editable=False)
     type = models.CharField(max_length=20, choices=OperationType.choices)
     update_type = models.CharField(max_length=40, choices=UpdateType.choices, null=True, blank=True)
     idempotency_key = models.CharField(max_length=100)
@@ -206,7 +217,9 @@ class Operation(models.Model):
     class Meta:
         db_table = "primero_operation"
         constraints = [
-            models.UniqueConstraint(fields=["client", "idempotency_key"], name="uq_operation_client_key"),
+            models.UniqueConstraint(
+                fields=["client", "routing_scope", "idempotency_key"], name="uq_operation_client_key"
+            ),
         ]
         indexes = [
             models.Index(
@@ -317,6 +330,7 @@ class StatusEvent(models.Model):
     event_uid = models.UUIDField(unique=True, editable=False)
     operation = models.ForeignKey(Operation, on_delete=models.CASCADE, related_name="status_events")
     client = models.ForeignKey(ClientCredential, on_delete=models.PROTECT, related_name="status_events")
+    destination = models.ForeignKey(Destination, on_delete=models.PROTECT, null=True, blank=True)
     status = models.CharField(max_length=16, choices=OperationStatus.choices)
     # "status": the operation's status changed; "progress": the referral's progress changed (section 8.12).
     kind = models.CharField(max_length=8, choices=EventKind.choices, db_default=EventKind.STATUS)
@@ -340,6 +354,7 @@ class CallbackOutbox(models.Model):
     )
     event = models.OneToOneField(StatusEvent, on_delete=models.CASCADE, null=True, blank=True, related_name="callback")
     status = models.CharField(max_length=16, choices=CallbackStatus.choices, default=CallbackStatus.PENDING)
+    destination = models.ForeignKey(Destination, on_delete=models.PROTECT, null=True, blank=True)
     body = models.JSONField()
     attempts = models.PositiveSmallIntegerField(default=0)
     next_attempt_at = models.DateTimeField(db_default=Now())
@@ -438,7 +453,25 @@ class ReferenceItem(models.Model):
         constraints = [models.UniqueConstraint(fields=["reference_set", "code"], name="uq_refitem_code")]
 
 
+class ReferenceConnection(models.Model):
+    """Scheduled vocabulary import for one source and reference set."""
+
+    source = models.ForeignKey(ClientCredential, on_delete=models.PROTECT, related_name="reference_connections")
+    name = models.SlugField(max_length=80)
+    base_url = models.URLField(max_length=500)
+    root = models.CharField(max_length=32)
+    secret_env = models.CharField(max_length=128)
+    refresh_minutes = models.PositiveIntegerField(default=1440)
+    enabled = models.BooleanField(default=True)
+    latest = models.ForeignKey("ReferenceSet", on_delete=models.PROTECT, null=True, editable=False)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["source", "name"], name="uq_reference_connection_source_name")]
+
+
 class MappingDraft(models.Model):
+    route_base_hash = models.CharField(max_length=64, blank=True)
+    route = models.ForeignKey(Route, on_delete=models.PROTECT, null=True, blank=True)
     base_hash = models.CharField(max_length=64)
     content = models.TextField()
     editor = models.ForeignKey("auth.User", on_delete=models.PROTECT)

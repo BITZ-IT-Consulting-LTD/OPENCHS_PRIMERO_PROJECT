@@ -174,7 +174,7 @@ def revalidate(operation_id, actor: str, reason_code: str, *, dry_run: bool = Fa
     operation is re-queued only if the mapping loads, the drift check is not blocking, the
     service is active and something actually changed. No Primero value is invented.
     """
-    from primero.mapping import drift
+    from primero.mapping import activation, drift
     from primero.mapping.config import MappingConfigError, get_mapping
 
     reason = _reason(reason_code, REVALIDATE_REASONS)
@@ -189,10 +189,10 @@ def revalidate(operation_id, actor: str, reason_code: str, *, dry_run: bool = Fa
         if not op.payload_ciphertext:
             raise OperatorActionError("The payload is no longer held; resubmit from OPENCHS.")
         try:
-            cfg = get_mapping()
+            cfg = activation.active_mapping(op.routing_scope) if op.routing_scope else get_mapping()
         except (MappingConfigError, OSError):
             raise OperatorActionError("The mapping file is not valid; fix it first.") from None
-        if drift.sending_blocked():
+        if not op.routing_scope and drift.sending_blocked():
             raise OperatorActionError("The drift check found blocking problems; clear them first.")
         service = cfg.services.get(op.referral.service_code)
         if not service or not service["active"] or not service.get("transitioned_to"):

@@ -38,7 +38,8 @@ class ConsentSerializer(serializers.Serializer):
 
 class ReferralEnvelopeSerializer(serializers.Serializer):
     openchs_referral_id = serializers.CharField(max_length=64)
-    service_code = serializers.CharField(max_length=64)
+    service_code = serializers.CharField(max_length=64, required=False)
+    route_code = serializers.CharField(max_length=64, required=False)
     initiated_by = serializers.CharField(max_length=150)
     confirmed_at = UtcOffsetDateTimeField()
     emergency = serializers.BooleanField(default=False)
@@ -47,6 +48,15 @@ class ReferralEnvelopeSerializer(serializers.Serializer):
     supervisor_consulted = serializers.BooleanField(default=False)
     abr_id = serializers.CharField(max_length=12, required=False, allow_blank=True, allow_null=True)
     consent = ConsentSerializer()
+
+    def validate(self, data):
+        code = data.get("route_code") or data.get("service_code")
+        if not code:
+            raise serializers.ValidationError({"service_code": serializers.ErrorDetail("required", code="required")})
+        if "route_code" in data and "service_code" in data and data["service_code"] != code:
+            raise serializers.ValidationError({"route_code": serializers.ErrorDetail("mismatch", code="mismatch")})
+        data["service_code"] = code
+        return data
 
     def validate_abr_id(self, value):
         if value and not ABR_ID.match(value):
@@ -59,6 +69,10 @@ class CreateReferralSerializer(serializers.Serializer):
     case = serializers.DictField()
 
     def validate_case(self, case):
+        if self.context.get("source_routing"):
+            if not isinstance(case.get("id"), str) or not case["id"].strip() or len(case["id"]) > 64:
+                raise serializers.ValidationError({"id": serializers.ErrorDetail("required", code="required")})
+            return case
         errors = {}
         for key in ("id", "narrative"):
             if not str(case.get(key) or "").strip():
@@ -77,6 +91,7 @@ class UpdateEnvelopeSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True)
     initiated_by = serializers.CharField(max_length=150)
     service_code = serializers.CharField(max_length=64, required=False, allow_blank=True, allow_null=True)
+    route_code = serializers.CharField(max_length=64, required=False)
 
 
 class SendUpdateSerializer(serializers.Serializer):

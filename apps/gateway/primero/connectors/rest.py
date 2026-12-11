@@ -148,10 +148,21 @@ class RestConnector:
         data = payload.get("body")
         if not isinstance(data, dict):
             raise NeedsAction(NeedsActionCode.VALIDATION, "missing_rest_body")
-        if data.keys() & (state.mapping.never_send | state.mapping.protected_targets):
+        protected = state.mapping.never_send | state.mapping.protected_targets
+        if data.keys() & protected or (creating and cfg.id_field in protected):
             raise NeedsAction(NeedsActionCode.VALIDATION, "protected_rest_field")
         if creating:
             data = {**data, cfg.id_field: remote}
+        elif guarded := payload.get("complete_partial_only"):
+            if not cfg.reconcile_path:
+                raise NeedsAction(NeedsActionCode.CONFIG_MISSING_TARGET, "rest_fill_requires_readback")
+            current = state.call(lambda: self._readback(remote))
+            if self._response_id(current) != remote:
+                raise NeedsAction(NeedsActionCode.UUID_CONFLICT, "rest_remote_id_mismatch")
+            data = {k: v for k, v in data.items() if k not in guarded or current.get(k) in (None, "", [], {})}
+            if not data:
+                state.advance(Step.DONE)
+                return
         body = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
         response = state.call(
             lambda: self._request(method, path.replace("{remote_id}", remote), body=body, idem=str(op.id), write=True),
@@ -175,7 +186,7 @@ class RestConnector:
             return
         if self._response_id(response) != str(op.referral.primero_case_uuid):
             raise NeedsAction(NeedsActionCode.UUID_CONFLICT, "rest_remote_id_mismatch")
-        if op.type == OperationType.SEND_UPDATE and not self._matches_fields(response, payload.get("body")):
+        if op.type == OperationType.SEND_UPDATE and not self._update_applied(response, payload):
             # An existing record is insufficient evidence that a write took effect.
             raise NeedsAction(NeedsActionCode.RECONCILE_AMBIGUOUS, "rest_update_not_confirmed")
         state.reconciled("found")
@@ -189,6 +200,19 @@ class RestConnector:
     @staticmethod
     def _matches_fields(response, payload):
         return isinstance(response, dict) and bool(payload) and all(response.get(k) == v for k, v in payload.items())
+
+    @staticmethod
+    def _update_applied(response, payload):
+        data = payload.get("body") or {}
+        guarded = set(payload.get("complete_partial_only") or ())
+        return (
+            isinstance(response, dict)
+            and bool(data)
+            and all(
+                response.get(k) not in (None, "", [], {}) if k in guarded else response.get(k) == v
+                for k, v in data.items()
+            )
+        )
 
     def _readback(self, remote):
         return self._request("GET", self.config.reconcile_path.replace("{remote_id}", str(remote)))

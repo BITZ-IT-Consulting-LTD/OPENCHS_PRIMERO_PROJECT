@@ -1,5 +1,6 @@
 """Create, rotate, revoke and list client keys for systems that call the gateway."""
 
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
@@ -18,6 +19,10 @@ class Command(BaseCommand):
         create = sub.add_parser("create", help="Create a client and print its key.")
         create.add_argument("name")
         create.add_argument("--allowed-ip", action="append", default=[], dest="allowed_ips")
+        create.add_argument("--display-name", default="")
+        create.add_argument(
+            "--source-routing", action="store_true", help="Use approved source routes instead of default services."
+        )
         rotate = sub.add_parser("rotate", help="Replace a client's key; the old key stops working immediately.")
         rotate.add_argument("name")
         revoke = sub.add_parser("revoke", help="Revoke a client's key.")
@@ -30,12 +35,20 @@ class Command(BaseCommand):
         getattr(self, f"_{action}")(**opts)
 
     @transaction.atomic
-    def _create(self, name, allowed_ips, by=None, **_):
+    def _create(self, name, allowed_ips, by=None, display_name="", source_routing=False, **_):
         if ClientCredential.objects.filter(name=name).exists():
             raise CommandError(f"client {name!r} already exists; use rotate")
+        if len(display_name) > 100 or (display_name and not display_name.isprintable()):
+            raise CommandError("Use a display name of up to 100 printable characters.")
         key = issue_key()
         credential = ClientCredential.objects.create(
-            name=name, key_prefix=key.prefix, key_hash=hash_secret(key.secret), allowed_ips=allowed_ips
+            name=name,
+            display_name=display_name,
+            environment=settings.PRIMERO["ENVIRONMENT"] if source_routing else "",
+            routing_enabled=source_routing,
+            key_prefix=key.prefix,
+            key_hash=hash_secret(key.secret),
+            allowed_ips=allowed_ips,
         )
         record("client_key_created", "operator", actor_name(by), data={"reason_code": "create"})
         self._print_key(credential, key.token)

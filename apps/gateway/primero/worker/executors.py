@@ -33,8 +33,8 @@ from primero.enums import (
     OperationType,
     Step,
 )
-from primero.mapping import drift
-from primero.mapping.config import MappingConfig
+from primero.mapping import activation, drift
+from primero.mapping.config import MappingConfig, MappingConfigError
 from primero.models import Attempt, Operation, Route
 from primero.services.submission import consent_blocks_updates
 
@@ -54,7 +54,9 @@ class Cancelled(Exception):
 class OperationExecutor:
     """Shared step loop, call evidence, retry, circuit, uncertain and needs_action handling."""
 
-    def __init__(self, connector: Connector, cfg: MappingConfig, worker_id: str, drift_errors=(), *, connection=None):
+    def __init__(
+        self, connector: Connector, cfg: MappingConfig | None, worker_id: str, drift_errors=(), *, connection=None
+    ):
         self.connector = connector
         self.connection = connection
         self.cfg = cfg
@@ -64,10 +66,13 @@ class OperationExecutor:
     # -- entry point -------------------------------------------------------------
 
     def run(self, op: Operation) -> None:
+        default_mapping = self.cfg
         try:
             self._run(op)
         except LeaseLost:  # also when recording the outcome of an error finds the lease gone
             log.warning("operation %s: lease lost; reconciliation takes over", op.id)
+        finally:
+            self.cfg = default_mapping
 
     def _run(self, op: Operation) -> None:
         try:
@@ -80,7 +85,14 @@ class OperationExecutor:
             except ValueError:
                 raise NeedsAction(PAYLOAD_UNREADABLE, "binding") from None
             self._stop_if_drift_affects(op, payload)
-            state = ExecutionState(self, op)
+            if op.routing_scope:
+                try:
+                    self.cfg = activation.load_snapshot(op.mapping_hash)
+                except MappingConfigError:
+                    raise NeedsAction(NeedsActionCode.CONFIG_MISSING_TARGET, "route_mapping_snapshot_missing") from None
+            if self.cfg is None:
+                raise NeedsAction(NeedsActionCode.CONFIG_MISSING_TARGET, "mapping_snapshot_missing")
+            state = ExecutionState(self, op, self.cfg)
             if op.last_error_class == ErrorClass.UNCERTAIN:
                 self.connector.reconcile(op.step, payload, state)
             while op.step != Step.DONE:
@@ -432,10 +444,10 @@ class OperationExecutor:
 class ExecutionState:
     """Bind connector calls to one claimed row so all writes use the same guards."""
 
-    def __init__(self, executor: OperationExecutor, operation: Operation):
+    def __init__(self, executor: OperationExecutor, operation: Operation, mapping: MappingConfig):
         self.executor = executor
         self.operation = operation
-        self.mapping = executor.cfg
+        self.mapping = mapping
 
     def call(self, fn, *, send=False):
         return self.executor._call(self.operation, fn, send=send)

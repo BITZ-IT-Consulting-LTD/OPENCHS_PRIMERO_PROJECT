@@ -16,10 +16,22 @@ from .mapping import activation
 from .mapping.config import MappingConfigError
 from .mapping.hierarchy import coverage
 from .mapping.transforms import TRANSFORMS
-from .models import MappingDraft, ReferenceSet
+from .models import MappingDraft, ReferenceSet, Route
 from .services import workbench
+from .services.connection_config import ready_connection
 from .services.workbench_fields import discover_fields, field_grid
 from .services.workbench_samples import sample_paths
+
+
+def selected_route(value):
+    if not value:
+        return None
+    if not (value.isascii() and value.isdecimal() and len(value) < 19):
+        raise MappingConfigError(["Choose a configured route."])
+    route = Route.objects.select_related("source", "destination").filter(pk=int(value), legacy=False).first()
+    if route is None:
+        raise MappingConfigError(["Choose a configured route."])
+    return route
 
 
 @require_http_methods(["GET", "POST"])
@@ -30,9 +42,9 @@ def index(request):
         if not request.user.has_perm("primero.add_mappingdraft"):
             raise PermissionDenied
         try:
-            draft = workbench.start(request.user)
-        except MappingConfigError:
-            return HttpResponseBadRequest("Activate a valid base mapping first.")
+            draft = workbench.start(request.user, selected_route(request.POST.get("route")))
+        except MappingConfigError as exc:
+            return HttpResponseBadRequest(" ".join(exc.problems))
         return redirect("gateway-draft", draft.pk)
     return TemplateResponse(
         request,
@@ -40,7 +52,10 @@ def index(request):
         {
             **admin.site.each_context(request),
             "title": "Mapping workbench",
-            "drafts": MappingDraft.objects.order_by("-pk"),
+            "drafts": MappingDraft.objects.select_related("route", "editor").order_by("-pk"),
+            "routes": Route.objects.filter(legacy=False)
+            .select_related("source", "destination")
+            .order_by("source__name", "code"),
         },
     )
 
@@ -57,7 +72,7 @@ def detail(request, pk):
     table = request.GET.get("table") or next(iter(cfg.lookups), "")
     if table not in cfg.lookups:
         return HttpResponseBadRequest("Unknown table.")
-    active = activation.active_pointer()
+    active = activation.active_pointer(draft.route_id)
     active_yaml = base64.b64decode(workbench.snapshot(active["hash"])["yaml"]).decode("utf-8") if active else ""
     if request.method == "POST":
         data = {**request.POST.dict()}
@@ -78,7 +93,16 @@ def detail(request, pk):
                     or draft.state != "draft"
                 ):
                     raise PermissionDenied
-                schema, _ = connector_for().discover(cfg.module_id)
+                connector = connector_for()
+                if draft.route_id:
+                    destination = draft.route.destination
+                    if destination.connector_type != "primero":
+                        raise MappingConfigError(["Schema discovery is currently available for Primero destinations."])
+                    connection = ready_connection(destination)
+                    if connection is None:
+                        raise MappingConfigError(["The route destination is unavailable."])
+                    connector = connector_for("primero", client=connection.make_client())
+                schema, _ = connector.discover(cfg.module_id)
                 discovery = workbench.destination_options(cfg, schema), discover_fields(cfg, schema)
             draft, result = workbench.apply(pk, user, data, discovery)
             if result is None:
@@ -114,7 +138,9 @@ def detail(request, pk):
             "tree": rows,
             "codes": codes,
             "options": draft.options.get(table, {}),
-            "sets": ReferenceSet.objects.select_related("source"),
+            "sets": ReferenceSet.objects.select_related("source").filter(source=draft.route.source)
+            if draft.route_id
+            else ReferenceSet.objects.select_related("source"),
             "editable": draft.editor_id == user.pk
             and draft.state == "draft"
             and user.has_perm("primero.change_mappingdraft"),
@@ -127,7 +153,7 @@ def detail(request, pk):
                     active_yaml.splitlines(), draft.content.splitlines(), fromfile="active", tofile="draft", lineterm=""
                 )
             ),
-            "history": reversed(activation.history()),
+            "history": list(reversed(activation.history(draft.route_id))),
             "paths": sorted(paths.items()),
             "field_rows": field_grid(draft, cfg),
             "transforms": sorted(t for t in TRANSFORMS if t != "constant"),
@@ -142,7 +168,11 @@ def detail(request, pk):
 def export(request):
     if not request.user.has_perm("primero.view_mappingdraft"):
         raise PermissionDenied
-    cfg = activation.active_mapping()
+    try:
+        route = selected_route(request.GET.get("route"))
+        cfg = activation.active_mapping(route.pk if route else None)
+    except MappingConfigError as exc:
+        return HttpResponseBadRequest(" ".join(exc.problems))
     response = HttpResponse(base64.b64decode(workbench.snapshot(cfg.hash)["yaml"]), content_type="application/yaml")
     response["Content-Disposition"] = 'attachment; filename="active-mapping.yaml"'
     response["Cache-Control"] = "no-store"
@@ -157,7 +187,8 @@ def rollback(request):
     if len(to) != 64 or any(char not in "0123456789abcdef" for char in to):
         return HttpResponseBadRequest("Choose a previously activated snapshot.")
     try:
-        activation.rollback(by=request.user.get_username(), to=to)
+        route = selected_route(request.POST.get("route"))
+        activation.rollback(by=request.user.get_username(), to=to, route_id=route.pk if route else None)
     except MappingConfigError:
         return HttpResponseBadRequest("The selected historical mapping is unavailable.")
     return redirect("gateway-workbench")

@@ -14,6 +14,7 @@ import logging
 import signal
 import time
 from datetime import timedelta
+from functools import partial
 
 from django.conf import settings
 from django.core.management.base import BaseCommand
@@ -24,8 +25,9 @@ from django.utils import timezone
 from primero.alerts import evaluate_backend
 from primero.audit.verify import verify_and_alert
 from primero.connectors.primero.client import PrimeroClient
-from primero.models import JobRun
+from primero.models import JobRun, ReferenceConnection
 from primero.services.display_ids import backfill_display_ids
+from primero.services.openchs_reference import refresh
 from primero.services.progress import poll_progress
 
 log = logging.getLogger("primero.scheduler")
@@ -89,6 +91,17 @@ def run_due_jobs() -> dict[str, str]:
     if cfg["PROGRESS_ENABLED"] and cfg["PROGRESS_MINUTES"] > 0:
         jobs.append((PROGRESS_JOB, timedelta(minutes=cfg["PROGRESS_MINUTES"]), run_progress))
     jobs.append((AUDIT_JOB, AUDIT_EVERY, run_audit_verify))
+    references = ReferenceConnection.objects.filter(
+        enabled=True, source__is_active=True, source__revoked_at__isnull=True, refresh_minutes__gte=60
+    )
+    for connection in references:
+        jobs.append(
+            (
+                f"reference_refresh:{connection.pk}",
+                timedelta(minutes=connection.refresh_minutes),
+                partial(refresh, connection),
+            )
+        )
     results = {}
     for name, every, fn in jobs:
         try:

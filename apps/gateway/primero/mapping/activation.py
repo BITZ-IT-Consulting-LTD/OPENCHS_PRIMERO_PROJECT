@@ -76,7 +76,7 @@ def _config_from_snapshot(snap: dict) -> MappingConfig:
     return cfg
 
 
-def _load_snapshot(digest: str) -> MappingConfig:
+def load_snapshot(digest: str) -> MappingConfig:
     with _lock:
         cfg = _parsed.get(digest)
     if cfg is not None:
@@ -90,13 +90,22 @@ def _load_snapshot(digest: str) -> MappingConfig:
     return cfg
 
 
-def active_pointer() -> dict | None:
-    return GatewayState.objects.filter(key=ACTIVE_KEY).values_list("value", flat=True).first() or None
+def _scope_key(key: str, route_id: int | None) -> str:
+    return f"{key}@{route_id}" if route_id is not None else key
 
 
-def active_mapping() -> MappingConfig:
+def active_pointer(route_id: int | None = None) -> dict | None:
+    return (
+        GatewayState.objects.filter(key=_scope_key(ACTIVE_KEY, route_id)).values_list("value", flat=True).first()
+        or None
+    )
+
+
+def active_mapping(route_id: int | None = None) -> MappingConfig:
     """The active mapping. In development and tests, the configured file is activated when nothing is."""
-    pointer = active_pointer()
+    pointer = active_pointer(route_id)
+    if route_id is not None and not pointer:
+        raise MappingConfigError(["The route has no active mapping."])
     if pointer is None:
         if not settings.PRIMERO.get("MAPPING_AUTO_ACTIVATE", False):
             raise MappingConfigError(["no mapping is active: validate and activate one with primero_mapping activate"])
@@ -104,7 +113,7 @@ def active_mapping() -> MappingConfig:
         pointer = active_pointer()
         if pointer is None:  # pragma: no cover - defensive: activate() always leaves a pointer
             raise MappingConfigError(["no mapping is active"])
-    return _load_snapshot(pointer["hash"])
+    return load_snapshot(pointer["hash"])
 
 
 def mapping_ready() -> tuple[bool, str | None]:
@@ -115,8 +124,10 @@ def mapping_ready() -> tuple[bool, str | None]:
     return True, None
 
 
-def history() -> list[dict]:
-    row = GatewayState.objects.filter(key=HISTORY_KEY).values_list("value", flat=True).first() or {}
+def history(route_id=None) -> list[dict]:
+    row = (
+        GatewayState.objects.filter(key=_scope_key(HISTORY_KEY, route_id)).values_list("value", flat=True).first() or {}
+    )
     return row.get("entries", [])
 
 
@@ -171,33 +182,43 @@ def production_problems(cfg: MappingConfig, by: str, approved_by: str | None) ->
 # -- activation ----------------------------------------------------------------------
 
 
-def _push_history(entry: dict) -> None:
-    row, _ = GatewayState.objects.select_for_update().get_or_create(key=HISTORY_KEY, defaults={"value": {}})
+def _push_history(entry: dict, route_id=None) -> None:
+    row, _ = GatewayState.objects.select_for_update().get_or_create(
+        key=_scope_key(HISTORY_KEY, route_id), defaults={"value": {}}
+    )
     entries = (row.value or {}).get("entries", [])
     entries.append(entry)
     row.value = {"entries": entries[-HISTORY_LIMIT:]}
     row.save(update_fields=["value", "updated_at"])
 
 
-def _point_to(digest: str, cfg_version: str, by: str, approved_by: str | None, action: str) -> dict:
+def _point_to(digest: str, cfg_version: str, by: str, approved_by: str | None, action: str, route_id=None) -> dict:
     now = timezone.now().isoformat()
     pointer = {"hash": digest, "version": cfg_version, "by": by, "approved_by": approved_by, "at": now}
-    GatewayState.objects.update_or_create(key=ACTIVE_KEY, defaults={"value": pointer})
-    _push_history({**pointer, "action": action})
+    GatewayState.objects.update_or_create(key=_scope_key(ACTIVE_KEY, route_id), defaults={"value": pointer})
+    _push_history({**pointer, "action": action}, route_id)
     return pointer
 
 
-def activate(path: str | Path, *, by: str, approved_by: str | None = None, auto: bool = False) -> dict:
+def activate(path: str | Path, *, by: str, approved_by: str | None = None, auto: bool = False, route_id=None) -> dict:
     """Validate the file, store an immutable snapshot, make it active and audit it.
 
     Raises MappingConfigError for an invalid file or a refused production activation.
     Returns {"hash", "version", "changed", "diff"}.
     """
     cfg, yaml_bytes, csvs = read_mapping_files(path)
-    return activate_prepared(cfg, yaml_bytes, csvs, by=by, approved_by=approved_by, auto=auto)
+    return activate_prepared(cfg, yaml_bytes, csvs, by=by, approved_by=approved_by, auto=auto, route_id=route_id)
 
 
-def activate_prepared(cfg, yaml_bytes, csvs, *, by, approved_by=None, auto=False, expected_base=None):
+def activate_prepared(cfg, yaml_bytes, csvs, *, by, approved_by=None, auto=False, expected_base=None, route_id=None):
+    if route_id is not None:
+        from primero.models import Route
+
+        source = Route.objects.filter(pk=route_id, legacy=False).values_list("source__name", flat=True).first()
+        if auto or source is None:
+            raise MappingConfigError(["Select a configured route for explicit activation."])
+        if any(tree["source"] != source for tree in cfg.reference_trees.values()):
+            raise MappingConfigError(["Route mappings must use reference lists from their own source."])
     if is_production():
         problems = production_problems(cfg, by, approved_by)
         if problems:
@@ -213,23 +234,25 @@ def activate_prepared(cfg, yaml_bytes, csvs, *, by, approved_by=None, auto=False
     }
     with transaction.atomic():
         # Serialise activations: the pointer row is the lock.
-        GatewayState.objects.select_for_update().get_or_create(key=ACTIVE_KEY, defaults={"value": {}})
-        current = active_pointer() or {}
-        if expected_base is not None and current.get("hash") != expected_base:
+        GatewayState.objects.select_for_update().get_or_create(
+            key=_scope_key(ACTIVE_KEY, route_id), defaults={"value": {}}
+        )
+        current = active_pointer(route_id) or {}
+        if expected_base is not None and current.get("hash", "") != expected_base:
             raise MappingConfigError(["The active mapping changed; start a new draft."])
         if auto and current.get("hash"):
             return {"hash": current["hash"], "version": current.get("version"), "changed": False, "diff": {}}
         old = None
         if current.get("hash"):
             try:
-                old = _load_snapshot(current["hash"])
+                old = load_snapshot(current["hash"])
             except MappingConfigError:
                 old = None
         # Immutable: an existing snapshot (same hash, same content) is never rewritten.
         GatewayState.objects.get_or_create(key=snapshot_key(cfg.hash), defaults={"value": snapshot})
         diff = row_diff(old, cfg)
         changed = current.get("hash") != cfg.hash
-        _point_to(cfg.hash, cfg.version, by, approved_by, "auto_activate" if auto else "activate")
+        _point_to(cfg.hash, cfg.version, by, approved_by, "auto_activate" if auto else "activate", route_id)
         record(
             "config_loaded",
             "system" if auto else "operator",
@@ -239,6 +262,7 @@ def activate_prepared(cfg, yaml_bytes, csvs, *, by, approved_by=None, auto=False
                 "mapping_hash": cfg.hash,
                 "reason_code": "auto_activate" if auto else "activate",
                 "approved_by": approved_by or "",
+                **({"route_id": route_id} if route_id else {}),
                 **diff,
             },
         )
@@ -248,11 +272,11 @@ def activate_prepared(cfg, yaml_bytes, csvs, *, by, approved_by=None, auto=False
     return {"hash": cfg.hash, "version": cfg.version, "changed": changed, "diff": diff}
 
 
-def rollback(*, by: str, to: str | None = None) -> dict:
+def rollback(*, by: str, to: str | None = None, route_id=None) -> dict:
     """Make a previous snapshot active again (default: the one active before the current one)."""
-    entries = history()
+    entries = history(route_id)
     if to is None:
-        current = (active_pointer() or {}).get("hash")
+        current = (active_pointer(route_id) or {}).get("hash")
         previous = [e["hash"] for e in entries if e.get("hash") != current]
         if not previous:
             raise MappingConfigError(["no earlier activation to roll back to"])
@@ -261,18 +285,26 @@ def rollback(*, by: str, to: str | None = None) -> dict:
     if len(matches) != 1:
         raise MappingConfigError([f"{to!r} matches {len(matches)} activations; give a longer hash prefix"])
     digest = matches.pop()
-    cfg = _load_snapshot(digest)
+    cfg = load_snapshot(digest)
     with transaction.atomic():
-        GatewayState.objects.select_for_update().get_or_create(key=ACTIVE_KEY, defaults={"value": {}})
-        current = active_pointer() or {}
-        old = _load_snapshot(current["hash"]) if current.get("hash") else None
+        GatewayState.objects.select_for_update().get_or_create(
+            key=_scope_key(ACTIVE_KEY, route_id), defaults={"value": {}}
+        )
+        current = active_pointer(route_id) or {}
+        old = load_snapshot(current["hash"]) if current.get("hash") else None
         diff = row_diff(old, cfg)
-        _point_to(digest, cfg.version, by, None, "rollback")
+        _point_to(digest, cfg.version, by, None, "rollback", route_id)
         record(
             "config_loaded",
             "operator",
             by,
-            data={"mapping_version": cfg.version, "mapping_hash": digest, "reason_code": "rollback", **diff},
+            data={
+                "mapping_version": cfg.version,
+                "mapping_hash": digest,
+                "reason_code": "rollback",
+                **({"route_id": route_id} if route_id else {}),
+                **diff,
+            },
         )
     return {"hash": digest, "version": cfg.version, "diff": diff}
 
