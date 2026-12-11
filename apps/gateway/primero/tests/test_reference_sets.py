@@ -75,6 +75,58 @@ def test_fetch_uses_configured_tree_only(settings):
         assert all(c.kwargs["allow_redirects"] is False for c in get.call_args_list)
 
 
+def _responses(docs):
+    responses = []
+    for doc in docs:
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.status_code = 200
+        response.iter_content.return_value = [json.dumps(doc).encode()]
+        responses.append(response)
+    return responses
+
+
+def _child(code, parent):
+    return [code, "", "", "", "", f"Category {code}", "", "", parent]
+
+
+def test_fetch_pages_through_children_beyond_the_first_page(settings):
+    settings.OPENCHS_REFERENCE = {"source_id": "synthetic", "base_url": "https://test.invalid", "token": "synthetic"}
+    docs = [
+        {
+            "categories": [["1", "", "", "", "", "Root", "Root"]],
+            "subcategories": [_child("2", "1"), _child("3", "1")],
+            "subcategories_ctx": [["0", "2", "1", "2", "3", "", ""]],
+        },
+        {"subcategories": [_child("4", "1")]},
+        {"subcategories": []},
+        {"subcategories": []},
+        {"subcategories": []},
+    ]
+    with patch("primero.services.openchs_reference.requests.Session") as sessions:
+        get = sessions.return_value.__enter__.return_value.get
+        get.side_effect = _responses(docs)
+        rows = fetch_tree("synthetic", "1")
+        assert sorted(r["code"] for r in rows) == ["1", "2", "3", "4"]
+        assert get.call_args_list[1].args[0] == "https://test.invalid/subcategories/?category_id_=1&_o=2&_c=100"
+
+
+def test_fetch_refuses_a_short_child_listing(settings):
+    settings.OPENCHS_REFERENCE = {"source_id": "synthetic", "base_url": "https://test.invalid", "token": "synthetic"}
+    docs = [
+        {
+            "categories": [["1", "", "", "", "", "Root", "Root"]],
+            "subcategories": [_child("2", "1")],
+            "subcategories_ctx": [["0", "1", "1", "1", "3", "", ""]],
+        },
+        {"subcategories": []},
+    ]
+    with patch("primero.services.openchs_reference.requests.Session") as sessions:
+        sessions.return_value.__enter__.return_value.get.side_effect = _responses(docs)
+        with pytest.raises(ReferenceError, match="fewer child rows"):
+            fetch_tree("synthetic", "1")
+
+
 @pytest.mark.django_db
 def test_scheduled_refresh_is_source_scoped_and_never_replaces_the_mapping(settings, monkeypatch, tmp_path):
     from pathlib import Path

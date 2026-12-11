@@ -2,9 +2,10 @@
 
 import json
 import re
+import time
 from collections import deque
 from dataclasses import fields
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import requests
 from django.conf import settings
@@ -105,11 +106,17 @@ def _legacy_connection(source_id):
     return base, connection["token"]
 
 
+# One refresh may make many requests; the whole crawl gets one wall-clock budget so a slow or trickling
+# source cannot hold the scheduler loop (and the alert and audit jobs behind it) for hours.
+REFRESH_BUDGET_SECONDS = 300
+
+
 def _read_tree(base, root, *, token=None, config=None, root_only=False, json_tree=None):
     pending = deque([root])
     seen = {root}
     rows = []
     total_bytes = 0
+    deadline = time.monotonic() + REFRESH_BUDGET_SECONDS
     try:
         with requests.Session() as session:
             session.trust_env = False
@@ -124,7 +131,7 @@ def _read_tree(base, root, *, token=None, config=None, root_only=False, json_tre
 
             def read(url):
                 nonlocal total_bytes
-                blob, total_bytes = _read_category(session, url, auth, total_bytes)
+                blob, total_bytes = _read_category(session, url, auth, total_bytes, deadline=deadline)
                 return json.loads(blob)
 
             if json_tree is not None:
@@ -136,6 +143,7 @@ def _read_tree(base, root, *, token=None, config=None, root_only=False, json_tre
                 children = data.get("subcategories") if isinstance(data, dict) else None
                 if not isinstance(children, list):
                     raise ReferenceError("Invalid reference response.")
+                children = _remaining_children(read, base, parent, data, list(children))
                 if parent == root:
                     roots = [
                         x
@@ -167,9 +175,41 @@ def _read_tree(base, root, *, token=None, config=None, root_only=False, json_tre
     return validate_rows(rows)
 
 
-def _read_category(session, url, auth, total_bytes):
+# OPENCHS returns the first page of children with categories/<id> and states the total in
+# subcategories_ctx as [offset, limit, from, to, total]. Later pages come from subcategories/.
+CHILD_PAGE = 100
+
+
+def _declared_total(data):
+    ctx = data.get("subcategories_ctx")
+    row = ctx[0] if isinstance(ctx, list) and ctx and isinstance(ctx[0], list) else None
+    if row is None or len(row) < 5 or not re.fullmatch(r"[0-9]{1,9}", str(row[4])):
+        return None
+    total = int(row[4])
+    if total > MAX_ROWS:
+        raise ReferenceError("Invalid, duplicate or excessive reference rows.")
+    return total
+
+
+def _remaining_children(read, base, parent, data, children):
+    total = _declared_total(data)
+    while total is not None and len(children) < total:
+        query = urlencode({"category_id_": parent, "_o": len(children), "_c": CHILD_PAGE})
+        page = read(f"{base}/subcategories/?{query}")
+        more = page.get("subcategories") if isinstance(page, dict) else None
+        if not isinstance(more, list) or not more:
+            raise ReferenceError("The reference service returned fewer child rows than it declared.")
+        children.extend(more)
+    if total is not None and len(children) != total:
+        raise ReferenceError("The reference service returned more child rows than it declared.")
+    return children
+
+
+def _read_category(session, url, auth, total_bytes, *, deadline=None):
     retried = False
     while True:
+        if deadline is not None and time.monotonic() > deadline:
+            raise ReferenceError("Reference refresh exceeded its time budget.")
         headers, basic = auth.request() if auth else ({}, None)
         with session.get(
             url,
@@ -185,6 +225,8 @@ def _read_category(session, url, auth, total_bytes):
                 raise ReferenceError(f"Reference service returned HTTP {response.status_code}.")
             blob = bytearray()
             for chunk in response.iter_content(16384):
+                if deadline is not None and time.monotonic() > deadline:
+                    raise ReferenceError("Reference refresh exceeded its time budget.")
                 total_bytes += len(chunk)
                 if total_bytes > LIMIT * 10 or len(blob) + len(chunk) > LIMIT:
                     raise ReferenceError("Reference response is too large.")

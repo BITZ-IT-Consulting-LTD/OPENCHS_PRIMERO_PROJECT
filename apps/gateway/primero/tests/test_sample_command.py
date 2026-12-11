@@ -1,6 +1,7 @@
 import copy
 import io
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from unittest.mock import Mock
@@ -24,6 +25,7 @@ def sample_file(path, body):
 
 
 @pytest.mark.django_db
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git to create a checkout")
 def test_sample_real_preview_is_offline_and_values_require_gitignored_data(settings, tmp_path, monkeypatch):
     original_base = Path(settings.BASE_DIR)
     sample = json.loads((original_base / "docs/examples/generic_create.json").read_text())
