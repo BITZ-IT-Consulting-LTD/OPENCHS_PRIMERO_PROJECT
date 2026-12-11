@@ -535,6 +535,8 @@ ReferenceSet stores an immutable vocabulary version per source and name, with it
 
 The workbench stores draft YAML and its active base hash in `primero_mappingdraft`. A revision check prevents one edit from overwriting another. Checks are recorded against the exact mapping hash. `primero_valuerowreview` holds row confirmations and pending suggestions, and `primero_samplepayload` holds the encrypted sample for each operation type on a draft. Samples are bound to the draft and operation type.
 
+The destination and route ledger links each referral and operation to its delivery destination. Existing rows, their service codes, and outage records are backfilled to `primero-lesotho`. The inbound API still resolves services through the current Primero mapping. Approved destination and route records prepare the worker for additional destinations, with source routing and per-route mapping handled in the next phase.
+
 ### 5.3 Data lifecycle and retention
 
 | Data | Created | Removed |
@@ -896,6 +898,14 @@ Body: `{"errors": [{"status": 422, "resource": "/api/v2/cases", "detail": [...],
 ---
 
 ## 8. Component design
+
+### Destination connectors
+
+The worker uses the connector registry in `primero/connectors/`. A connector owns its ordered steps, transport, discovery and read-back. The worker still owns the queue, consent checks, leases, encrypted bundles, audit and disposition of errors. Primero's existing API v2 client and step logic move under `primero/connectors/primero/`. The configured Lesotho path keeps its existing environment settings, outbound request sequence and request bytes.
+
+REST sends a mapped `body` with a deterministic record ID on create and a stable operation idempotency header. An uncertain write runs the configured record lookup before any resend. A found update is delivered only when read-back confirms its fields. A missing lookup or an ambiguous update is held for an operator. The status poller and legacy repair commands remain scoped to Lesotho.
+
+The worker filters claims, circuits, outages and recovery drains by destination. Configured destinations require an approved route for the source and operation type. Django admin connection proposals validate the HTTPS host, DNS address policy, timeouts and credential environment-variable names. Production approval requires a second person. Credentials are read from the environment at use time. HTTPS certificate checks remain enabled, redirected requests are refused and the transport connects only to a checked DNS address.
 
 ### 8.1 API layer (`api/`)
 
@@ -1700,6 +1710,10 @@ Settings are read once into a frozen `PrimeroSettings` dataclass (`primero/setti
 `primero_refset upload --source NAME --name SET --file FILE` imports UTF-8 CSV or JSON. Each row has `code`, `label` and `parent_code`. The admin also supports upload and a read-only tree. `primero_refset list` shows versions. `fetch` replaces `--file` with `--root CODE` and traverses the OPENCHS categories endpoint for category and location vocabularies. The configured source UUID, HTTPS API base and read-only bearer credential come from `OPENCHS_REFSET_SOURCE_ID`, `OPENCHS_REFSET_BASE_URL` and `OPENCHS_REFSET_TOKEN`.
 
 To edit a mapping, create a draft from the active snapshot, read destination options, attach synthetic envelopes, and save the field and value rules. Preview both create and update, review the diff, and submit. A staff approver reviews and activates the draft or returns it with feedback. Export downloads the active YAML. Legacy CSV references resolve against the draft's base snapshot, so they need the corresponding CSV files if used outside the workbench.
+
+The destination host list is `GATEWAY_DESTINATION_ALLOWED_HOSTS`. A private address requires an explicitly approved network in `GATEWAY_DESTINATION_ALLOWED_NETWORKS`. Staff with the connection role can submit a change in Django admin. A separate approver can activate it in production. An approved route records the data-sharing reference and the permitted operation types. A connection change that would redirect still-undelivered operations is refused.
+
+To configure a connection, set the approved hostname and credential variables on the host. In Django admin, open Connection proposals and add a destination proposal with its code, name, connector type, environment, enabled flag and connection settings. For REST supply `base_url` and `create_path` and, when available, `reconcile_path` and `update_path`. For Primero supply `base_url`, auth mode and the credential variable names. Approve the proposal, then propose the source, route code, destination, permitted operation types and data-sharing reference. The approval screen records who authorised each change. Source-specific intake for these routes is introduced in the next phase. Use the mock fixtures for delivery and reconcile verification.
 
 ### 12.3 Mapping file schema (summary)
 

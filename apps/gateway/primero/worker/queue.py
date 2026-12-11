@@ -20,8 +20,9 @@ from django.db.models.functions import Now
 
 from primero.alerts import raise_alert
 from primero.audit.writer import record
+from primero.destinations import LEGACY_DESTINATION
 from primero.enums import ActorType, ErrorClass, NeedsActionCode, OperationStatus
-from primero.models import AuditEvent, Operation
+from primero.models import AuditEvent, Destination, Operation
 
 from .reconcile import claimable_statuses
 
@@ -31,6 +32,13 @@ WITH due AS (
     JOIN primero_referral r ON r.id = o.referral_id
     WHERE o.status = ANY(%(statuses)s)
       AND o.next_attempt_at <= now()
+      AND (o.destination_id = %(destination)s OR (%(legacy)s AND o.destination_id IS NULL))
+      AND (%(legacy)s OR EXISTS (
+          SELECT 1 FROM primero_route route WHERE route.id = o.route_id
+            AND route.enabled AND route.approved_by <> '' AND route.data_sharing_reference <> ''
+            AND route.destination_id = o.destination_id AND route.source_id = o.client_id
+            AND r.route_id = route.id AND r.destination_id = o.destination_id AND r.client_id = o.client_id
+            AND o.type = ANY(route.operation_types)))
       AND (NOT %(emergency_only)s OR r.emergency)
       AND NOT EXISTS (
           SELECT 1 FROM primero_operation p
@@ -67,10 +75,29 @@ def after(seconds: float):
     return ExpressionWrapper(Now() + Value(timedelta(seconds=seconds)), output_field=DateTimeField())
 
 
-def claim(worker_id: str, batch: int, lease_seconds: int, *, emergency_only: bool = False) -> list[Operation]:
+def claim(
+    worker_id: str,
+    batch: int,
+    lease_seconds: int,
+    *,
+    emergency_only: bool = False,
+    destination_id: str = LEGACY_DESTINATION,
+    expected_destination: Destination | None = None,
+) -> list[Operation]:
     if batch <= 0:
         return []
     with transaction.atomic(), connection.cursor() as cursor:
+        if (
+            expected_destination is not None
+            and not Destination.objects.select_for_update()
+            .filter(
+                pk=destination_id,
+                enabled=True,
+                connection=expected_destination.connection,
+            )
+            .exists()
+        ):
+            return []
         cursor.execute(
             CLAIM_SQL,
             {
@@ -79,6 +106,8 @@ def claim(worker_id: str, batch: int, lease_seconds: int, *, emergency_only: boo
                 "lease": lease_seconds,
                 "statuses": list(claimable_statuses()),
                 "emergency_only": emergency_only,
+                "destination": destination_id,
+                "legacy": destination_id == LEGACY_DESTINATION,
             },
         )
         rows = sorted(cursor.fetchall(), key=lambda row: row[1])

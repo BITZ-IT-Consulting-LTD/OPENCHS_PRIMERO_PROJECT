@@ -30,7 +30,11 @@ from django.utils import timezone
 
 from primero.alerts import raise_alert, resolve_alert
 from primero.audit.writer import record
-from primero.client.errors import PermanentError, PrimeroError
+from primero.connectors.errors import ConnectorError
+from primero.connectors.primero.connector import PrimeroConnector
+from primero.connectors.primero.schema import PrimeroSchema
+from primero.connectors.primero.schema import text as text
+from primero.destinations import LEGACY_DESTINATION, destination_filter
 from primero.enums import ActorType, NeedsActionCode, OperationStatus, OperationType, Step
 from primero.models import GatewayState, JobRun, Operation
 
@@ -82,70 +86,8 @@ class DriftReport:
         (self.errors if blocking else self.warnings).append(Finding(code, subject, detail, scope, key))
 
 
-def text(value) -> str:
-    """Primero sends labels either as a string or as {locale: text}."""
-    if isinstance(value, dict):
-        return value.get("en") or next((v for v in value.values() if v), "")
-    return value or ""
-
-
 def _same_label(a: str, b: str) -> bool:
     return " ".join(a.split()).casefold() == " ".join(b.split()).casefold()
-
-
-def _options(values) -> dict[str, str]:
-    if isinstance(values, dict):  # {locale: [options]}
-        values = values.get("en") or next(iter(values.values()), [])
-    return {str(v["id"]): text(v.get("display_text")) for v in values or [] if isinstance(v, dict) and "id" in v}
-
-
-class PrimeroSchema:
-    """The case fields of one module and the options each select field offers."""
-
-    def __init__(self, forms: list[dict], lookups: list[dict], locations: list[dict] | None, module_id: str):
-        self.fields: dict[str, dict] = {}
-        for form in forms:
-            if form.get("parent_form", "case") != "case" or module_id not in (form.get("module_ids") or []):
-                continue
-            for item in form.get("fields") or []:
-                self.fields.setdefault(
-                    item["name"], {**item, "form": form.get("unique_id"), "nested": bool(form.get("is_nested"))}
-                )
-        self.lookups = {
-            lookup["unique_id"]: _options(lookup.get("values") or lookup.get("lookup_values"))
-            for lookup in lookups
-            if lookup.get("unique_id")
-        }
-        self.locations = (
-            None
-            if locations is None
-            else {
-                str(loc["code"]): text(loc.get("name") or loc.get("placename"))
-                for loc in locations
-                if loc.get("code") and not loc.get("disabled")
-            }
-        )
-
-    def option_source(self, name: str) -> str:
-        item = self.fields.get(name) or {}
-        return "inline" if item.get("option_strings_text") else (item.get("option_strings_source") or "")
-
-    def options(self, name: str) -> dict[str, str] | None:
-        """Option ID -> label, or None when the options cannot be verified."""
-        item = self.fields.get(name)
-        if item is None:
-            return None
-        if item.get("option_strings_text"):
-            return _options(item["option_strings_text"])
-        source = item.get("option_strings_source") or ""
-        if source.startswith("lookup "):
-            return self.lookups.get(source.split(" ", 1)[1])
-        if source == "Location":
-            return self.locations
-        return None
-
-    def required_fields(self) -> set[str]:
-        return {name for name, item in self.fields.items() if item.get("required") and not item["nested"]}
 
 
 def check(cfg: MappingConfig, schema: PrimeroSchema, recipients: list[dict] | None) -> DriftReport:
@@ -254,26 +196,10 @@ def _check_services(cfg, schema, recipients, report):
 # -- running the check -------------------------------------------------------------
 
 
-def fetch_schema(client, module_id: str) -> tuple[PrimeroSchema, list[dict] | None]:
-    """Read the configuration endpoints. Optional reads that are refused become 'unverified'."""
-    forms = client.get_forms()
-    lookups = client.get_lookups()
-    locations = _optional(client.get_locations)
-    recipients = _optional(client.get_referral_recipients)
-    return PrimeroSchema(forms, lookups, locations, module_id), recipients
-
-
-def _optional(read):
-    try:
-        return read()
-    except PermanentError:  # 403/404: this account or version does not offer it
-        return None
-
-
 def run_check(client, cfg: MappingConfig, actor: str) -> DriftReport:
-    """Fetch, compare and record the result. Raises PrimeroError if Primero cannot be read."""
-    schema, recipients = fetch_schema(client, cfg.module_id)
-    report = check(cfg, schema, recipients)
+    """Fetch, compare and record the result. Raises ConnectorError if Primero cannot be read."""
+    connector = client if hasattr(client, "check_drift") else PrimeroConnector(client)
+    report = connector.check_drift(cfg)
     save_result(report, cfg, actor)
     return report
 
@@ -395,7 +321,9 @@ def resume_parked(report: DriftReport) -> int:
     current = {f.ref for f in report.errors}
     resumed = 0
     for op in Operation.objects.filter(
-        status=OperationStatus.NEEDS_ACTION, needs_action_code=NeedsActionCode.MAPPING_DRIFT
+        destination_filter(LEGACY_DESTINATION),
+        status=OperationStatus.NEEDS_ACTION,
+        needs_action_code=NeedsActionCode.MAPPING_DRIFT,
     ).select_related("referral"):
         if parked_refs(op) & current:
             continue
@@ -447,7 +375,7 @@ def run_if_due(client, cfg: MappingConfig, actor: str) -> DriftReport | None:
     try:
         report = run_check(client, cfg, actor)
         outcome = "passed" if report.ok else f"{len(report.errors)} blocking finding(s)"
-    except PrimeroError as exc:  # unreachable or refused: keep the previous result, try again next time
+    except ConnectorError as exc:  # unreachable or refused: keep the previous result, try again next time
         report, outcome = None, f"not run: {exc.error_class}"
         log.warning("drift check could not run (%s)", exc.error_class)
     JobRun.objects.filter(job_name=JOB_NAME).update(last_finished_at=timezone.now(), last_result=outcome)

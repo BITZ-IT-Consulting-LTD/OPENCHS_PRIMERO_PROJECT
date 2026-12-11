@@ -19,6 +19,7 @@ from django.db.models.functions import Now
 
 from primero.api.errors import ApiError
 from primero.audit.writer import record
+from primero.connectors import connector_for
 from primero.crypto.binding import bind
 from primero.crypto.payload import cipher
 from primero.enums import (
@@ -30,12 +31,13 @@ from primero.enums import (
     Step,
     UpdateType,
 )
-from primero.identifiers import new_referral_ref, primero_case_uuid
+from primero.identifiers import new_referral_ref
 from primero.mapping.config import MappingConfig, MappingConfigError, get_mapping
 from primero.mapping.engine import build_create, build_update, consent_issues
 from primero.models import ClientCredential, ConsentRecord, Operation, Referral
 
 from .queries import consent_body, get_referral, intake_body
+from .routes import legacy_route
 
 log = logging.getLogger("primero.submission")
 
@@ -157,7 +159,8 @@ def submit_create_referral(client: ClientCredential, idempotency_key: str, body:
 
     openchs_referral_id = _referral_id_for_intake(client, referral_in["openchs_referral_id"])
     case_id = _nfc(body["case"]["id"])
-    case_uuid = primero_case_uuid(client.name, openchs_referral_id)
+    connector = connector_for()
+    case_uuid = connector.remote_id(client.name, openchs_referral_id)
     operation_id = uuid.uuid4()
     ciphertext, key_id = _encrypt(result.payload_bundle, operation_id, case_uuid)
     consent = referral_in["consent"]
@@ -176,6 +179,7 @@ def submit_create_referral(client: ClientCredential, idempotency_key: str, body:
         with transaction.atomic():
             _lock_case(client, case_id)
             _refuse_second_referral(client, case_id, openchs_referral_id)
+            route = legacy_route(client, referral_in["service_code"])
             resubmission = _cancelled_referral(client, openchs_referral_id)
             if resubmission:
                 # Same deterministic case UUID and the same referral_ref: the earlier create was cancelled
@@ -185,6 +189,8 @@ def submit_create_referral(client: ClientCredential, idempotency_key: str, body:
                 Referral.objects.filter(pk=resubmission.pk).update(
                     openchs_case_id=case_id,
                     service_code=referral_in["service_code"],
+                    route=route,
+                    destination_id=route.destination_id,
                     created_by=agent,
                     **decision,
                 )
@@ -196,6 +202,8 @@ def submit_create_referral(client: ClientCredential, idempotency_key: str, body:
                     openchs_case_id=case_id,
                     openchs_referral_id=openchs_referral_id,
                     service_code=referral_in["service_code"],
+                    route=route,
+                    destination_id=route.destination_id,
                     primero_case_uuid=case_uuid,
                     created_by=agent,
                     **decision,
@@ -205,10 +213,12 @@ def submit_create_referral(client: ClientCredential, idempotency_key: str, body:
                 referral=referral,
                 client=client,
                 type=OperationType.CREATE_REFERRAL,
+                route=route,
+                destination_id=route.destination_id,
                 idempotency_key=idempotency_key,
                 request_fingerprint=fp,
                 status=OperationStatus.QUEUED,
-                step=Step.CREATE_CASE,
+                step=connector.steps(OperationType.CREATE_REFERRAL)[0],
                 mapping_version=cfg.version,
                 mapping_hash=cfg.hash,
                 payload_ciphertext=ciphertext,
@@ -308,11 +318,13 @@ def submit_update(client: ClientCredential, referral_ref: str, idempotency_key: 
                 referral=referral,
                 client=client,
                 type=OperationType.SEND_UPDATE,
+                route_id=referral.route_id,
+                destination_id=referral.destination_id,
                 update_type=update["type"],
                 idempotency_key=idempotency_key,
                 request_fingerprint=fp,
                 status=OperationStatus.QUEUED,
-                step=Step.PATCH,
+                step=connector_for().steps(OperationType.SEND_UPDATE)[0],
                 mapping_version=cfg.version,
                 mapping_hash=cfg.hash,
                 payload_ciphertext=ciphertext,
@@ -456,9 +468,9 @@ def _cancel_pending_updates(referral: Referral, agent: str, client: ClientCreden
     # may have created the case is left to the worker, which holds it as needs_action (never refers).
     unsent_creates = Q(
         type=OperationType.CREATE_REFERRAL,
-        step=Step.CREATE_CASE,
+        step__in=(Step.CREATE_CASE, Step.SEND),
         status__in=(OperationStatus.QUEUED, OperationStatus.RETRY_WAIT),
-    ) & ~Q(attempts__step=Step.CREATE_CASE)
+    ) & ~Q(attempts__step__in=(Step.CREATE_CASE, Step.SEND))
     wanted = updates | unsent_creates if referral.linkage_state == LinkageState.PENDING else updates
     ops = list(Operation.objects.select_for_update().filter(Q(referral=referral) & wanted).order_by("seq"))
     for op in ops:

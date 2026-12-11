@@ -5,9 +5,9 @@ import base64
 import pytest
 import requests
 
-from primero.client import auth as auth_module
-from primero.client import errors
-from primero.client.auth import (
+from primero.connectors import errors
+from primero.connectors.primero.client import auth as auth_module
+from primero.connectors.primero.client.auth import (
     DEFAULT_PAUSE_SECONDS,
     DEFAULT_TOKEN_LIFETIME,
     BasicAuth,

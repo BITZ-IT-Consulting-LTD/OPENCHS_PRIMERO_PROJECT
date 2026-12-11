@@ -3,8 +3,8 @@ import json
 from django.core.management.base import BaseCommand, CommandError
 
 from primero.audit.verify import verify_and_alert
-from primero.client import PrimeroClient
-from primero.client.errors import PrimeroError
+from primero.connectors import connector_for
+from primero.connectors.errors import ConnectorError
 from primero.health import health_status
 from primero.management.actors import actor_name
 from primero.mapping import drift
@@ -43,10 +43,9 @@ class Command(BaseCommand):
             raise CommandError("not ready")
 
     def _drift(self, checks: dict) -> bool:
-        client = PrimeroClient.from_settings()
         try:
-            report = drift.run_check(client, get_mapping(), actor=actor_name(None))
-        except PrimeroError as exc:
+            report = drift.run_check(connector_for(), get_mapping(), actor=actor_name(None))
+        except ConnectorError as exc:
             checks["drift"] = f"not run: {type(exc).__name__} ({exc.error_class})"
             return False
         checks["drift"] = "ok" if report.ok else "blocked"

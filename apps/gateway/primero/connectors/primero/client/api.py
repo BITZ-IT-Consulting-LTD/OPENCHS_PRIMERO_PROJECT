@@ -7,7 +7,8 @@ from uuid import UUID
 
 from django.conf import settings
 
-from . import errors
+from primero.connectors import errors
+
 from .auth import Authenticator, build_authenticator
 from .http import HttpConfig, PrimeroHttp
 

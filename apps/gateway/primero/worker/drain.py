@@ -17,6 +17,7 @@ from django.db import transaction
 from django.utils.dateparse import parse_datetime
 
 from primero.alerts import resolve_alert
+from primero.destinations import LEGACY_DESTINATION, destination_filter, destination_key
 from primero.models import GatewayState, Operation
 
 from .reconcile import claimable_statuses
@@ -37,28 +38,29 @@ def _now():
     return _db_now()
 
 
-def start() -> None:
+def start(destination_id=LEGACY_DESTINATION) -> None:
     """Called when the circuit closes after an outage (inside the closing transaction)."""
     if rate_per_minute() <= 0:
         return
     GatewayState.objects.update_or_create(
-        key=KEY, defaults={"value": {"active": True, "tokens": CAPACITY, "refilled_at": _now().isoformat()}}
+        key=destination_key(KEY, destination_id),
+        defaults={"value": {"active": True, "tokens": CAPACITY, "refilled_at": _now().isoformat()}},
     )
     log.info("backlog drain started at %d operations per minute", rate_per_minute())
 
 
-def active() -> bool:
-    row = GatewayState.objects.filter(key=KEY).first()
+def active(destination_id=LEGACY_DESTINATION) -> bool:
+    row = GatewayState.objects.filter(key=destination_key(KEY, destination_id)).first()
     return bool(row and row.value.get("active")) and rate_per_minute() > 0
 
 
-def take_token() -> bool:
+def take_token(destination_id=LEGACY_DESTINATION) -> bool:
     """True when one operation may be claimed now (always True outside a drain)."""
     rate = rate_per_minute()
     if rate <= 0:
         return True
     with transaction.atomic():
-        row = GatewayState.objects.select_for_update().filter(key=KEY).first()
+        row = GatewayState.objects.select_for_update().filter(key=destination_key(KEY, destination_id)).first()
         if row is None or not row.value.get("active"):
             return True
         now = _now()
@@ -71,25 +73,29 @@ def take_token() -> bool:
         return taken
 
 
-def refund() -> None:
+def refund(destination_id=LEGACY_DESTINATION) -> None:
     """Give back a token that was taken but not used (nothing could be claimed with it)."""
     with transaction.atomic():
-        row = GatewayState.objects.select_for_update().filter(key=KEY).first()
+        row = GatewayState.objects.select_for_update().filter(key=destination_key(KEY, destination_id)).first()
         if row and row.value.get("active"):
             row.value["tokens"] = min(CAPACITY, float(row.value.get("tokens", 0)) + 1.0)
             row.save()
 
 
-def finish_if_idle() -> None:
+def finish_if_idle(destination_id=LEGACY_DESTINATION) -> None:
     """End the drain once nothing is waiting to be claimed."""
     from django.utils import timezone
 
-    due = Operation.objects.filter(status__in=claimable_statuses(), next_attempt_at__lte=timezone.now())
+    due = Operation.objects.filter(
+        destination_filter(destination_id), status__in=claimable_statuses(), next_attempt_at__lte=timezone.now()
+    )
     if due.exists():
         return
-    resolve_alert("backlog_draining")  # raised by the outage recovery (section 10.6, step 4)
+    resolve_alert(
+        destination_key("backlog_draining", destination_id)
+    )  # raised by the outage recovery (section 10.6, step 4)
     with transaction.atomic():
-        row = GatewayState.objects.select_for_update().filter(key=KEY).first()
+        row = GatewayState.objects.select_for_update().filter(key=destination_key(KEY, destination_id)).first()
         if row and row.value.get("active"):
             row.value["active"] = False
             row.save()

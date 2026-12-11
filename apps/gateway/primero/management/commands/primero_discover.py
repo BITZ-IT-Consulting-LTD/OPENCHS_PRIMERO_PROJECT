@@ -16,8 +16,8 @@ from pathlib import Path
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
-from primero.client import PrimeroClient
-from primero.client.errors import PrimeroError
+from primero.connectors import connector_for
+from primero.connectors.errors import ConnectorError
 from primero.mapping import drift
 from primero.mapping.config import MappingConfigError, get_mapping
 from primero.mapping.transforms import parse_transform
@@ -53,10 +53,9 @@ class Command(BaseCommand):
             self.stderr.write(f"mapping file not usable, drafting without it: {exc}")
         module_id = module or (cfg.module_id if cfg else "primeromodule-cp")
 
-        client = PrimeroClient.from_settings()
         try:
-            schema, recipients = drift.fetch_schema(client, module_id)
-        except PrimeroError as exc:
+            schema, recipients = connector_for().discover(module_id)
+        except ConnectorError as exc:
             raise CommandError(f"could not read the Primero configuration: {type(exc).__name__}") from None
 
         report = "\n".join(self._report(schema, recipients, module_id, cfg))

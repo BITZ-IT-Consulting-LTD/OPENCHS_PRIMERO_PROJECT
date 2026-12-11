@@ -15,8 +15,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from primero.audit.writer import record
-from primero.client import PrimeroClient
-from primero.client import errors as e
+from primero.connectors import errors as e
+from primero.connectors.primero.client import PrimeroClient
+from primero.destinations import LEGACY_DESTINATION, destination_filter
 from primero.enums import ActorType, OperationStatus, OperationType
 from primero.mapping.config import MappingConfig
 from primero.models import Operation
@@ -47,7 +48,10 @@ def verify_since(
     report = VerifyReport()
     operations = (
         Operation.objects.filter(
-            status=OperationStatus.DELIVERED, type=OperationType.CREATE_REFERRAL, completed_at__gte=since
+            destination_filter(LEGACY_DESTINATION),
+            status=OperationStatus.DELIVERED,
+            type=OperationType.CREATE_REFERRAL,
+            completed_at__gte=since,
         )
         .select_related("referral")
         .order_by("seq")
@@ -86,6 +90,6 @@ def _check(client: PrimeroClient, cfg: MappingConfig, op: Operation) -> str:
         wanted = (service["transitioned_to"], service["service_type"])
         found = any((r.get("transitioned_to"), r.get("service")) == wanted for r in client.list_referrals(uuid))
         return OK if found else REFERRAL_MISSING
-    except e.PrimeroError as exc:
+    except e.ConnectorError as exc:
         log.warning("verify %s: read failed (%s)", op.pk, exc.error_class)
         return CHECK_FAILED

@@ -22,17 +22,18 @@ from django.db.models.functions import Now
 from django.utils import timezone
 
 from primero.audit.writer import record
-from primero.client import PrimeroClient
-from primero.client.errors import NotFound, PrimeroError
+from primero.connectors.base import Connector, ProgressTarget
+from primero.connectors.errors import ConnectorError
+from primero.connectors.primero.client import PrimeroClient
+from primero.connectors.primero.connector import PrimeroConnector
+from primero.destinations import LEGACY_DESTINATION, destination_filter
 from primero.enums import (
     FINAL_REFERRAL_PROGRESS,
     ActorType,
     CaseProgress,
     OperationStatus,
     OperationType,
-    ReferralProgress,
 )
-from primero.identifiers import gateway_notes_pattern
 from primero.mapping.config import MappingConfig, MappingConfigError, get_mapping
 from primero.models import Operation, Referral
 from primero.worker import circuit
@@ -64,41 +65,19 @@ def pollable_referrals(stop_days: int | None = None):
         completed_at__gte=timezone.now() - timedelta(days=days),
     )
     return (
-        Referral.objects.filter(pk__in=delivered.values("referral"))
+        Referral.objects.filter(destination_filter(LEGACY_DESTINATION), pk__in=delivered.values("referral"))
         .exclude(progress_referral_status__in=FINAL_REFERRAL_PROGRESS)
         .exclude(progress_case_status=CaseProgress.CLOSED)
         .order_by(F("progress_checked_at").asc(nulls_first=True), "created_at")
     )
 
 
-def own_transition_status(transitions: list[dict], cfg: MappingConfig, referral_ref: str) -> str | None:
-    """Status of the gateway's own transition on the case, or None when it is not there (or unknown).
-
-    The notes carry the gateway's reference. An exact match wins; otherwise the template with any
-    gateway reference matches (a resubmission after a database restore, section 10.8). Several
-    matches: the latest.
-    """
-    template = cfg.referral["notes_template"]
-    exact = template.format(referral_ref=referral_ref).strip()
-    pattern = gateway_notes_pattern(template)
-    chosen = None
-    for tier in ("exact", "pattern"):
-        found = []
-        for t in transitions:
-            notes = str(t.get("notes") or "").strip()
-            if (notes == exact) if tier == "exact" else bool(pattern and pattern.fullmatch(notes)):
-                found.append(t)
-        if found:
-            chosen = max(found, key=lambda t: str(t.get("created_at") or ""))
-            break
-    if chosen is None:
-        return None
-    value = chosen.get("status")
-    return value if value in ReferralProgress.values else ""
-
-
 def poll_progress(
-    client: PrimeroClient, batch: int | None = None, *, dry_run: bool = False, cfg: MappingConfig | None = None
+    client: PrimeroClient | Connector,
+    batch: int | None = None,
+    *,
+    dry_run: bool = False,
+    cfg: MappingConfig | None = None,
 ) -> ProgressReport:
     report = ProgressReport()
     if circuit.current_state() != circuit.CLOSED:
@@ -117,27 +96,20 @@ def poll_progress(
         except (MappingConfigError, OSError):
             log.warning("progress poll skipped (no active mapping)")
             return report
+    connector = client if hasattr(client, "read_progress") else PrimeroConnector(client)
     for referral in referrals:
         report.checked += 1
         try:
-            try:
-                transitions = client.list_referrals(referral.primero_case_uuid)
-            except NotFound:
-                # The case is gone from Primero (deleted or merged). Counted and moved to the back of
-                # the queue; one missing case never blocks the others.
-                transitions = None
-            case = client.get_case(referral.primero_case_uuid, ["status"]) if transitions is not None else None
-        except PrimeroError as exc:
+            progress = connector.read_progress(ProgressTarget(referral.primero_case_uuid, referral.referral_ref), cfg)
+        except ConnectorError as exc:
             log.warning("progress poll stopped (%s)", type(exc).__name__)
             report.stopped = "primero_error"
             break
-        status = None if transitions is None else own_transition_status(transitions, cfg, referral.referral_ref)
-        if case is None:
+        if not progress.case_found:
             report.case_missing += 1
-        elif status is None:
+        elif progress.referral_status is None:
             report.referral_not_found += 1
-        case_status = (case or {}).get("status")
-        if _apply(referral, status or None, case_status if case_status in CaseProgress.values else None):
+        if _apply(referral, progress.referral_status or None, progress.case_status):
             report.changed += 1
     return report
 

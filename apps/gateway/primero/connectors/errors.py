@@ -1,4 +1,4 @@
-"""Exception hierarchy for Primero calls (System Design Document, section 10.1).
+"""Exception hierarchy for connector calls (System Design Document, section 10.1).
 
 Errors carry only the HTTP status, the error status Primero reports and the field
 name(s) (for a 422, the JSON pointers of `detail`). Primero's `message` text is never
@@ -10,7 +10,7 @@ a 4xx or a plain 500 (usually one bad payload) never does.
 """
 
 
-class PrimeroError(Exception):
+class ConnectorError(Exception):
     error_class = "transient"
     circuit_signal = False
 
@@ -25,7 +25,7 @@ class PrimeroError(Exception):
             self.circuit_signal = circuit_signal
 
 
-class TransientError(PrimeroError):
+class TransientError(ConnectorError):
     """Safe to retry on schedule."""
 
 
@@ -45,7 +45,7 @@ class RateLimited(TransientError):
     """429: the server is up but wants us to slow down; never counts toward the circuit."""
 
 
-class PermanentError(PrimeroError):
+class PermanentError(ConnectorError):
     """Never retried automatically."""
 
     error_class = "permanent"
@@ -81,20 +81,20 @@ class FieldsNotSaved(PermanentError):
         super().__init__(self.CODE, field=",".join(self.fields)[:250], **kwargs)
 
 
-class AuthError(PrimeroError):
+class AuthError(ConnectorError):
     """Credentials refused (401), or sending is paused after a refusal. Never retried in a loop:
     Primero locks the account after 6 failed logins."""
 
     error_class = "auth"
 
 
-class ConflictError(PrimeroError):
+class ConflictError(ConnectorError):
     """409 on create: a case with this UUID already exists. Resolved by reconciliation."""
 
     error_class = "uncertain"
 
 
-class UncertainError(PrimeroError):
+class UncertainError(ConnectorError):
     """The request may have been applied (timeout or reset after sending, or any 5xx on a write)."""
 
     error_class = "uncertain"

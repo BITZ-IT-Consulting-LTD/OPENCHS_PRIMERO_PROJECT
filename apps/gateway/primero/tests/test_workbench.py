@@ -70,8 +70,9 @@ def test_value_table_parent_workflow(admin_client, settings, monkeypatch):
         ],
     }
     schema = PrimeroSchema([form], [], [], "primeromodule-cp")
-    monkeypatch.setattr("primero.workbench_views.PrimeroClient.from_settings", lambda: object())
-    monkeypatch.setattr("primero.workbench_views.drift.fetch_schema", lambda *_: (schema, []))
+    from primero.connectors.primero.connector import PrimeroConnector
+
+    monkeypatch.setattr(PrimeroConnector, "discover", lambda *_: (schema, []))
     url = admin_client.post(reverse("gateway-workbench")).url + "?table=protection_concern"
 
     def post(action, **extra):

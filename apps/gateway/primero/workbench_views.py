@@ -10,9 +10,9 @@ from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
 from django.views.decorators.http import require_http_methods
 
-from .client import PrimeroClient
-from .client.errors import PrimeroError
-from .mapping import activation, drift
+from .connectors import connector_for
+from .connectors.errors import ConnectorError
+from .mapping import activation
 from .mapping.config import MappingConfigError
 from .mapping.hierarchy import coverage
 from .mapping.transforms import TRANSFORMS
@@ -78,7 +78,7 @@ def detail(request, pk):
                     or draft.state != "draft"
                 ):
                     raise PermissionDenied
-                schema, _ = drift.fetch_schema(PrimeroClient.from_settings(), cfg.module_id)
+                schema, _ = connector_for().discover(cfg.module_id)
                 discovery = workbench.destination_options(cfg, schema), discover_fields(cfg, schema)
             draft, result = workbench.apply(pk, user, data, discovery)
             if result is None:
@@ -89,7 +89,7 @@ def detail(request, pk):
             )
         except MappingConfigError as exc:
             error = "; ".join(exc.problems)
-        except PrimeroError:
+        except ConnectorError:
             error = "Destination schema could not be read."
         draft.refresh_from_db()
         cfg = workbench.prepared(draft)[0]

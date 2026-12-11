@@ -54,6 +54,7 @@ class Step(models.TextChoices):
     REFER = "refer"
     PATCH = "patch"
     FETCH_DISPLAY_ID = "fetch_display_id"
+    SEND = "send"
     DONE = "done"
 
 

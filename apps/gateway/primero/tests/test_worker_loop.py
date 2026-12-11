@@ -10,7 +10,7 @@ from primero.mapping.config import MappingConfigError
 from primero.models import ClientCredential, Operation, WorkerHeartbeat
 from primero.services.submission import submit_create_referral
 from primero.worker import loop
-from primero.worker.executors import CreateReferralExecutor
+from primero.worker.executors import OperationExecutor
 from primero.worker.loop import Worker
 
 from .factories import create_client_key, referral_body
@@ -157,7 +157,7 @@ def test_unexpected_executor_error_does_not_kill_the_tick(worker, queued, monkey
     def explode(self, op):
         raise RuntimeError("synthetic bug")
 
-    monkeypatch.setattr(CreateReferralExecutor, "run", explode)
+    monkeypatch.setattr(OperationExecutor, "run", explode)
     assert worker.tick() == 1  # counted as processed, the loop carries on
     assert "unexpected error" in caplog.text
     assert worker.tick() == 0  # the op is leased, nothing else due

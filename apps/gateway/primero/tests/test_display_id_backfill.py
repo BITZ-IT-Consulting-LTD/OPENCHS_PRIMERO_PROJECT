@@ -73,7 +73,7 @@ def test_nothing_is_read_while_the_circuit_is_open(delivered, make_client):
 
 
 def test_stops_at_the_first_primero_error(delivered):
-    from primero.client.errors import ConnectFailed
+    from primero.connectors.errors import ConnectFailed
 
     class Down:
         calls = 0

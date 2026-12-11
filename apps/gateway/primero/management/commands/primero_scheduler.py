@@ -23,7 +23,7 @@ from django.utils import timezone
 
 from primero.alerts import evaluate_backend
 from primero.audit.verify import verify_and_alert
-from primero.client import PrimeroClient
+from primero.connectors.primero.client import PrimeroClient
 from primero.models import JobRun
 from primero.services.display_ids import backfill_display_ids
 from primero.services.progress import poll_progress

@@ -23,9 +23,10 @@ from django.utils.dateparse import parse_datetime
 
 from primero.alerts import raise_alert, resolve_alert
 from primero.audit.writer import record
-from primero.client.errors import PrimeroError
+from primero.connectors.errors import ConnectorError
+from primero.destinations import LEGACY_DESTINATION, destination_key
 from primero.enums import ActorType
-from primero.models import GatewayState, Outage
+from primero.models import Destination, GatewayState, Outage
 
 from . import drain, recovery
 from .backoff import full_jitter
@@ -43,21 +44,23 @@ def _db_now():
         return cursor.fetchone()[0]
 
 
-def _locked_state() -> GatewayState:
-    row, _ = GatewayState.objects.select_for_update().get_or_create(key=KEY, defaults={"value": {"state": CLOSED}})
+def _locked_state(destination_id) -> GatewayState:
+    row, _ = GatewayState.objects.select_for_update().get_or_create(
+        key=destination_key(KEY, destination_id), defaults={"value": {"state": CLOSED}}
+    )
     row.value.setdefault("state", CLOSED)
     return row
 
 
-def current_state() -> str:
-    row = GatewayState.objects.filter(key=KEY).first()
+def current_state(destination_id=LEGACY_DESTINATION) -> str:
+    row = GatewayState.objects.filter(key=destination_key(KEY, destination_id)).first()
     return (row.value.get("state") if row else None) or CLOSED
 
 
-def claim_limit(client, batch: int, actor: str) -> int:
+def claim_limit(probe, batch: int, actor: str, *, destination_id=LEGACY_DESTINATION) -> int:
     """How many operations this worker may claim now; runs the probe when one is due."""
     with transaction.atomic():
-        row = _locked_state()
+        row = _locked_state(destination_id)
         state = row.value["state"]
         if state == CLOSED:
             return batch
@@ -67,12 +70,12 @@ def claim_limit(client, batch: int, actor: str) -> int:
         if next_probe and _db_now() < next_probe:
             return 0
     try:
-        client.probe()
-    except PrimeroError as exc:
-        _probe_failed(actor, exc)
+        probe()
+    except ConnectorError as exc:
+        _probe_failed(actor, exc, destination_id)
         return 0
     with transaction.atomic():
-        row = _locked_state()
+        row = _locked_state(destination_id)
         if row.value["state"] == OPEN:
             row.value["state"] = HALF_OPEN
             row.value.pop("half_open_until", None)
@@ -98,15 +101,15 @@ def _take_half_open_token(row: GatewayState, actor: str) -> bool:
     return True
 
 
-def record_reachable(actor: str) -> None:
+def record_reachable(actor: str, destination_id=LEGACY_DESTINATION) -> None:
     """Primero gave a definite answer (even a 4xx): it is reachable, so a half-open test is over."""
-    if current_state() != OPEN:
-        record_success(actor)
+    if current_state(destination_id) != OPEN:
+        record_success(actor, destination_id)
 
 
-def record_success(actor: str) -> None:
+def record_success(actor: str, destination_id=LEGACY_DESTINATION) -> None:
     with transaction.atomic():
-        row = _locked_state()
+        row = _locked_state(destination_id)
         was = row.value["state"]
         if was == CLOSED and not row.value.get("failures"):
             return
@@ -115,17 +118,19 @@ def record_success(actor: str) -> None:
         row.value = {"state": CLOSED, "failures": 0}
         row.save()
         if was != CLOSED:
-            recovery.run(actor, closed_at=_db_now(), failures=failures, streak_started_at=streak)
+            recovery.run(
+                actor, closed_at=_db_now(), failures=failures, streak_started_at=streak, destination_id=destination_id
+            )
             record("circuit_closed", ActorType.SYSTEM, actor, data={"previous_status": was})
-            drain.start()  # the backlog now drains at PRIMERO_DRAIN_RATE_PER_MINUTE (section 10.6)
-            resolve_alert(ALERT_KEY)
+            drain.start(destination_id)  # the backlog now drains at PRIMERO_DRAIN_RATE_PER_MINUTE (section 10.6)
+            resolve_alert(destination_key(ALERT_KEY, destination_id))
             log.info("circuit closed: Primero reachable again")
 
 
-def record_transient_failure(actor: str) -> bool:
+def record_transient_failure(actor: str, destination_id=LEGACY_DESTINATION) -> bool:
     """Count a transient failure. Returns True when the circuit is (now) open."""
     with transaction.atomic():
-        row = _locked_state()
+        row = _locked_state(destination_id)
         failures = int(row.value.get("failures", 0)) + 1
         row.value["failures"] = failures
         if failures == 1:
@@ -134,13 +139,13 @@ def record_transient_failure(actor: str) -> bool:
             row.save()
             return True
         if row.value["state"] == HALF_OPEN or failures >= settings.PRIMERO["CIRCUIT_THRESHOLD"]:
-            _open(row, actor, reason="transient")
+            _open(row, actor, destination_id, reason="transient")
             return True
         row.save()
         return False
 
 
-def open_for_auth(actor: str) -> None:
+def open_for_auth(actor: str, destination_id=LEGACY_DESTINATION) -> None:
     """Credentials refused: stop sending and stop probing with them for the lockout window.
 
     Primero locks an account for 30 minutes after 6 failed logins, so the pause is
@@ -149,13 +154,13 @@ def open_for_auth(actor: str) -> None:
     """
     pause = settings.PRIMERO.get("AUTH_PAUSE_SECONDS", 1800)
     with transaction.atomic():
-        row = _locked_state()
+        row = _locked_state(destination_id)
         if row.value["state"] != OPEN:
-            _open(row, actor, reason="auth", delay=pause)
+            _open(row, actor, destination_id, reason="auth", delay=pause)
             record("auth_paused", ActorType.SYSTEM, actor, data={"reason_code": "auth_refused", "count": pause})
 
 
-def _open(row: GatewayState, actor: str, reason: str, delay: float | None = None) -> None:
+def _open(row: GatewayState, actor: str, destination_id: str, reason: str, delay: float | None = None) -> None:
     delay = delay or settings.PRIMERO["CIRCUIT_COOLDOWN_SECONDS"]
     was = row.value["state"]
     wait = delay if reason == "auth" else full_jitter(delay)
@@ -168,20 +173,23 @@ def _open(row: GatewayState, actor: str, reason: str, delay: float | None = None
     )
     row.save()
     if was == CLOSED:
-        Outage.objects.create(failures_seen=row.value.get("failures", 0))
+        Outage.objects.create(
+            destination=Destination.objects.filter(pk=destination_id).first(),
+            failures_seen=row.value.get("failures", 0),
+        )
         record(
             "circuit_opened",
             ActorType.SYSTEM,
             actor,
             data={"reason_code": reason, "count": row.value.get("failures", 0)},
         )
-    raise_alert("circuit_open", ALERT_KEY)
+    raise_alert("circuit_open", destination_key(ALERT_KEY, destination_id))
     log.warning("circuit open (%s): sending paused, probing every %ss", reason, delay)
 
 
-def _probe_failed(actor: str, exc: PrimeroError) -> None:
+def _probe_failed(actor: str, exc: ConnectorError, destination_id: str) -> None:
     with transaction.atomic():
-        row = _locked_state()
+        row = _locked_state(destination_id)
         delay = min(
             int(row.value.get("probe_delay", 0)) * 2 or settings.PRIMERO["CIRCUIT_COOLDOWN_SECONDS"],
             settings.PRIMERO["CIRCUIT_PROBE_MAX_SECONDS"],

@@ -1,9 +1,9 @@
 import pytest
 from django.core.cache import cache
 
-from primero.client import BasicAuth, PrimeroClient, SessionAuth
-from primero.client.auth import Credentials
-from primero.client.http import HttpConfig, PrimeroHttp
+from primero.connectors.primero.client import BasicAuth, PrimeroClient, SessionAuth
+from primero.connectors.primero.client.auth import Credentials
+from primero.connectors.primero.client.http import HttpConfig, PrimeroHttp
 from primero.mock_primero import store
 
 MOCK_PATH = "/mock-primero/api/v2"

@@ -5,7 +5,7 @@ from django.urls import reverse
 
 from primero import admin_status
 from primero.admin import OPERATOR_GROUP
-from primero.client.errors import AuthError
+from primero.connectors.errors import AuthError
 from primero.models import AuditEvent, ClientCredential, Operation
 from primero.services.submission import submit_create_referral
 

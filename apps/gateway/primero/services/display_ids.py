@@ -17,8 +17,9 @@ from dataclasses import dataclass
 from django.conf import settings
 from django.db.models import Q
 
-from primero.client import PrimeroClient
-from primero.client.errors import PrimeroError
+from primero.connectors.errors import ConnectorError
+from primero.connectors.primero.client import PrimeroClient
+from primero.destinations import LEGACY_DESTINATION, destination_filter
 from primero.enums import OperationStatus, OperationType
 from primero.models import Operation, Referral
 from primero.worker import circuit
@@ -43,7 +44,7 @@ def missing_display_ids():
     delivered = Operation.objects.filter(type=OperationType.CREATE_REFERRAL, status=OperationStatus.DELIVERED)
     return (
         Referral.objects.filter(Q(primero_case_display_id__isnull=True) | Q(primero_case_display_id=""))
-        .filter(pk__in=delivered.values("referral"))
+        .filter(destination_filter(LEGACY_DESTINATION), pk__in=delivered.values("referral"))
         .order_by("created_at")
     )
 
@@ -60,7 +61,7 @@ def backfill_display_ids(client: PrimeroClient, batch: int | None = None, *, dry
             continue
         try:
             case = client.get_case(referral.primero_case_uuid, [FIELD])
-        except PrimeroError as exc:
+        except ConnectorError as exc:
             log.warning("display-id backfill stopped (%s)", type(exc).__name__)
             report.stopped = "primero_error"
             break

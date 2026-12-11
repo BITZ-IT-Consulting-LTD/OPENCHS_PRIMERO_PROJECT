@@ -19,24 +19,27 @@ from django.conf import settings
 from django.db import close_old_connections
 from django.utils import timezone
 
-from primero.client import PrimeroClient
-from primero.enums import OperationType
+from primero.connectors import connector_for
+from primero.connectors.base import Connector
+from primero.connectors.primero.client import PrimeroClient
+from primero.destinations import LEGACY_DESTINATION
 from primero.mapping import drift
 from primero.mapping.config import MappingConfigError, get_mapping
-from primero.models import WorkerHeartbeat
+from primero.models import Destination, WorkerHeartbeat
+from primero.services.connection_config import ready_connection
 
 from . import alert_eval, circuit, drain
-from .executors import CreateReferralExecutor, SendUpdateExecutor
+from .executors import OperationExecutor
 from .queue import claim, sweep_expired_leases
 
 log = logging.getLogger("primero.worker")
 
 
 class Worker:
-    def __init__(self, poll_seconds=None, client: PrimeroClient | None = None):
+    def __init__(self, poll_seconds=None, client: PrimeroClient | None = None, *, connector: Connector | None = None):
         self.worker_id = f"{socket.gethostname()}-{uuid.uuid4().hex[:8]}"
         self.poll_seconds = poll_seconds or settings.PRIMERO["WORKER_POLL_SECONDS"]
-        self.client = client or PrimeroClient.from_settings()
+        self.connector = connector if connector is not None else connector_for(client=client)
         self.started_at = timezone.now()
         self._stop = False
         self._drift_blocked = False
@@ -65,7 +68,7 @@ class Worker:
         except (MappingConfigError, OSError):
             log.error("mapping file invalid: not claiming work (see primero_check)")
             return 0
-        drift.run_if_due(self.client, cfg, self.worker_id)
+        drift.run_if_due(self.connector, cfg, self.worker_id)
         alert_eval.run_if_due()
         blocked = drift.sending_blocked()
         if blocked != self._drift_blocked:
@@ -74,51 +77,64 @@ class Worker:
                 log.warning("mapping drift found: not claiming work (see the status page or primero_check --drift)")
             else:
                 log.info("drift cleared: claiming work again")
-        if blocked:
-            return 0
-
-        drift_errors = drift.blocking_findings()
-        limit = circuit.claim_limit(self.client, settings.PRIMERO["WORKER_BATCH"], self.worker_id)
-        executors = {
-            OperationType.CREATE_REFERRAL: CreateReferralExecutor(self.client, cfg, self.worker_id, drift_errors),
-            OperationType.SEND_UPDATE: SendUpdateExecutor(self.client, cfg, self.worker_id, drift_errors),
-        }
         processed = 0
-        # One operation at a time: its lease starts when its own processing starts, so a slow
-        # batch can never let the sweeper expire operations that have not begun yet.
+        legacy = Destination.objects.filter(pk=LEGACY_DESTINATION).first()
+        if not blocked and (legacy is None or legacy.enabled):
+            processed += self._deliver_to(self.connector, cfg, LEGACY_DESTINATION, drift.blocking_findings())
+        destinations = Destination.objects.filter(enabled=True).exclude(pk=LEGACY_DESTINATION).order_by("pk")
+        for destination in destinations:
+            config = ready_connection(destination)
+            if config is None:
+                continue
+            options = (
+                {"client": config.make_client()}
+                if destination.connector_type == "primero"
+                else {
+                    "config": config,
+                    "route_key": destination.pk,
+                }
+            )
+            connector = connector_for(destination.connector_type, **options)
+            processed += self._deliver_to(connector, cfg, destination.pk, (), destination=destination, config=config)
+        return processed
+
+    def _deliver_to(self, connector, cfg, destination_id, drift_errors, *, destination=None, config=None):
+        limit = circuit.claim_limit(
+            connector.health, settings.PRIMERO["WORKER_BATCH"], self.worker_id, destination_id=destination_id
+        )
+        executor = OperationExecutor(connector, cfg, self.worker_id, drift_errors, connection=config)
+        processed = 0
+        # The lease starts when its own operation is processed, even during a slow batch.
         for _ in range(limit):
-            if processed and circuit.current_state() != circuit.CLOSED:
-                break  # the circuit opened mid-batch
-            operations = self._claim_next()
+            if processed and circuit.current_state(destination_id) != circuit.CLOSED:
+                break
+            operations = self._claim_next(destination_id, destination=destination)
             if not operations:
                 break
             op = operations[0]
             processed += 1
-            executor = executors.get(op.type)
-            if executor is None:
+            if not connector.steps(op.type):
                 log.error("operation %s: no executor for operation type %s; left for the lease sweeper", op.id, op.type)
                 continue
             try:
                 executor.run(op)
-            except Exception:  # run() handles its own errors; this is the last resort for the loop
+            except Exception:
                 log.exception("operation %s: unexpected error", op.id)
         return processed
 
-    def _claim_next(self):
-        """Claim one operation, within the drain rate while a backlog drains after an outage.
-
-        Operations of an emergency referral are claimed first and never wait for a token.
-        """
+    def _claim_next(self, destination_id=LEGACY_DESTINATION, *, destination=None):
+        """Claim one operation within its destination's recovery rate."""
         lease = settings.PRIMERO["LEASE_SECONDS"]
-        if not drain.active():
-            return claim(self.worker_id, 1, lease)
-        operations = claim(self.worker_id, 1, lease, emergency_only=True)
-        if operations or not drain.take_token():
+        opts = {"destination_id": destination_id, "expected_destination": destination}
+        if not drain.active(destination_id):
+            return claim(self.worker_id, 1, lease, **opts)
+        operations = claim(self.worker_id, 1, lease, emergency_only=True, **opts)
+        if operations or not drain.take_token(destination_id):
             return operations
-        operations = claim(self.worker_id, 1, lease)
+        operations = claim(self.worker_id, 1, lease, **opts)
         if not operations:
-            drain.refund()
-            drain.finish_if_idle()
+            drain.refund(destination_id)
+            drain.finish_if_idle(destination_id)
         return operations
 
     def run(self, once=False):

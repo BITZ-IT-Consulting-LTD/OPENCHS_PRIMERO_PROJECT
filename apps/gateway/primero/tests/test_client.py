@@ -4,9 +4,10 @@ import uuid
 
 import pytest
 
-from primero.client import BearerAuth, CreateResult, PrimeroClient, errors
-from primero.client.auth import Credentials
-from primero.client.http import HttpConfig, PrimeroHttp
+from primero.connectors import errors
+from primero.connectors.primero.client import BearerAuth, CreateResult, PrimeroClient
+from primero.connectors.primero.client.auth import Credentials
+from primero.connectors.primero.client.http import HttpConfig, PrimeroHttp
 
 from .conftest import MOCK_PATH
 
@@ -228,13 +229,13 @@ def test_paged_reads_ask_for_a_fixed_order(make_client, mock_primero_state):
     ],
 )
 def test_same_value_allows_for_primero_normalisation(sent, saved, same):
-    from primero.client.api import same_value
+    from primero.connectors.primero.client.api import same_value
 
     assert same_value(sent, saved) is same
 
 
 def test_unsaved_fields_checks_subform_rows_by_unique_id():
-    from primero.client.api import unsaved_fields
+    from primero.connectors.primero.client.api import unsaved_fields
 
     row = str(uuid.uuid4())
     sent = {"notes": [{"unique_id": row, "text": "x", "kind": "y"}], "gone": [{"unique_id": row, "text": "x"}]}

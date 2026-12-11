@@ -27,7 +27,7 @@ from urllib.parse import unquote
 
 import requests
 
-from . import errors
+from primero.connectors import errors
 
 DEFAULT_PAUSE_SECONDS = 1800
 DEFAULT_TOKEN_LIFETIME = 300

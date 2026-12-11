@@ -244,7 +244,7 @@ def test_stalled_worker_loses_its_lease_and_its_late_write_is_refused(client_cre
     submit_create_referral(client_cred, "stall-1", referral_body())
     op = Operation.objects.get()
     worker_a, worker_b = workers(2)
-    stall = Stall(worker_a.client, "refer_case")  # the referral is committed upstream, then A stalls
+    stall = Stall(worker_a.connector.client, "refer_case")  # the referral is committed upstream, then A stalls
 
     thread, errors = start_thread(worker_a.tick)
     assert stall.reached.wait(WAIT)
@@ -276,7 +276,7 @@ def test_worker_past_its_lease_sends_nothing_more_after_waking(client_cred, work
     submit_create_referral(client_cred, "stall-2", referral_body())
     op = Operation.objects.get()
     worker_a, worker_b = workers(2)
-    stall = Stall(worker_a.client, "create_case")  # the case is created, then A stalls
+    stall = Stall(worker_a.connector.client, "create_case")  # the case is created, then A stalls
 
     thread, errors = start_thread(worker_a.tick)
     assert stall.reached.wait(WAIT)

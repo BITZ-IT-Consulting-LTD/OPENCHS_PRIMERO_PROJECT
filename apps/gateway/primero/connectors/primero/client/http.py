@@ -13,7 +13,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.exceptions import MaxRetryError, NameResolutionError, NewConnectionError
 
-from . import errors
+from primero.connectors import errors
 
 log = logging.getLogger("primero.client")
 
@@ -49,7 +49,7 @@ class PrimeroHttp:
         self.session.headers.update({"User-Agent": USER_AGENT, "Accept": "application/json"})
 
     def request(self, method, path, *, headers=None, json=None, params=None) -> requests.Response:
-        """Send one request. Returns the response for 2xx; raises a PrimeroError otherwise.
+        """Send one request. Returns the response for 2xx; raises a ConnectorError otherwise.
 
         `headers` carries the credentials (built by the authenticator); they are never logged.
         """
@@ -76,7 +76,7 @@ class PrimeroHttp:
         raise classify_response(response, method)
 
 
-def classify_exception(exc: requests.RequestException, method: str) -> errors.PrimeroError:
+def classify_exception(exc: requests.RequestException, method: str) -> errors.ConnectorError:
     """Decide whether the request could have reached Primero.
 
     Only a failure while opening the connection proves nothing was sent. A timeout or a
@@ -90,7 +90,7 @@ def classify_exception(exc: requests.RequestException, method: str) -> errors.Pr
     return errors.UncertainError(name, circuit_signal=True)
 
 
-def classify_response(response: requests.Response, method: str) -> errors.PrimeroError:
+def classify_response(response: requests.Response, method: str) -> errors.ConnectorError:
     status = response.status_code
     code, field = _error_details(response)
     kwargs = {"http_status": status, "code": code, "field": field, "retry_after": _retry_after(response)}

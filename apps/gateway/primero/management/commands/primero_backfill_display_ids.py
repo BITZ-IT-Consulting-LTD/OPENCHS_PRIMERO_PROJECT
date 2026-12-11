@@ -8,7 +8,7 @@ manual form. Reads `case_id_display` only; prints counts only.
 
 from django.core.management.base import BaseCommand
 
-from primero.client import PrimeroClient
+from primero.connectors.primero.client import PrimeroClient
 from primero.services.display_ids import backfill_display_ids
 
 

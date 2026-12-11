@@ -98,6 +98,7 @@ EVENT_TYPES = frozenset(
         "cancelled",
         "config_loaded",
         "mapping_workbench",
+        "connection_config",
         "config_drift",
         "auth_paused",
         "circuit_opened",

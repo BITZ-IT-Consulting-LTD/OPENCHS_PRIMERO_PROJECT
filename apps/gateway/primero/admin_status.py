@@ -20,8 +20,8 @@ from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
 from .admin import can_view, is_operator, status_badge
-from .client.api import PrimeroClient
-from .client.errors import PrimeroError
+from .connectors.errors import ConnectorError
+from .connectors.primero.client.api import PrimeroClient
 from .enums import PENDING_STATUSES, OperationStatus
 from .health import health_status
 from .mapping import activation, drift
@@ -199,7 +199,7 @@ def _test_connection() -> dict:
     try:
         forms = PrimeroClient.from_settings().get_forms()
         outcome = {"ok": True, "detail": f"Logged in and read {len(forms)} form definitions."}
-    except PrimeroError as exc:
+    except ConnectorError as exc:
         outcome = {"ok": False, "detail": f"{type(exc).__name__} ({exc.error_class})"}
     except Exception as exc:  # configuration problems: report the class only, never the message
         outcome = {"ok": False, "detail": type(exc).__name__}
@@ -211,7 +211,7 @@ def _run_drift(username: str) -> str | None:
     """Run the drift check now. Returns an error description if Primero could not be read."""
     try:
         drift.run_check(PrimeroClient.from_settings(), get_mapping(), actor=username)
-    except PrimeroError as exc:
+    except ConnectorError as exc:
         return f"{type(exc).__name__} ({exc.error_class})"
     except Exception as exc:  # configuration problems: report the class only
         return type(exc).__name__

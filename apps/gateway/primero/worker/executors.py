@@ -20,24 +20,22 @@ from django.db.models.functions import Now
 
 from primero.alerts import raise_alert
 from primero.audit.writer import record
-from primero.client import CreateResult, PrimeroClient
-from primero.client import errors as e
+from primero.connectors import errors as e
+from primero.connectors.base import Connector, NeedsAction
 from primero.crypto.binding import unbind
 from primero.crypto.payload import cipher
+from primero.destinations import LEGACY_DESTINATION
 from primero.enums import (
     ActorType,
     ErrorClass,
-    LinkageState,
     NeedsActionCode,
     OperationStatus,
     OperationType,
     Step,
-    UpdateType,
 )
-from primero.identifiers import gateway_notes_pattern
 from primero.mapping import drift
 from primero.mapping.config import MappingConfig
-from primero.models import Attempt, Operation
+from primero.models import Attempt, Operation, Route
 from primero.services.submission import consent_blocks_updates
 
 from . import circuit
@@ -47,29 +45,18 @@ from .queue import POISON_CODE, LeaseLost, after, guarded_update, poison_count, 
 log = logging.getLogger("primero.worker")
 
 PAYLOAD_UNREADABLE = NeedsActionCode.PAYLOAD_UNREADABLE
-RECONCILE_AMBIGUOUS = NeedsActionCode.RECONCILE_AMBIGUOUS
 
 
 class Cancelled(Exception):
     """The operation was cancelled before anything was sent (consent withdrawn)."""
 
 
-class NeedsAction(Exception):
-    def __init__(self, code: str, detail: str):
-        super().__init__(code)
-        self.code = code
-        self.detail = detail
-
-
-def _blank(value) -> bool:
-    return value is None or (isinstance(value, str) and not value.strip()) or value in ([], {})
-
-
-class BaseExecutor:
+class OperationExecutor:
     """Shared step loop, call evidence, retry, circuit, uncertain and needs_action handling."""
 
-    def __init__(self, client: PrimeroClient, cfg: MappingConfig, worker_id: str, drift_errors=()):
-        self.client = client
+    def __init__(self, connector: Connector, cfg: MappingConfig, worker_id: str, drift_errors=(), *, connection=None):
+        self.connector = connector
+        self.connection = connection
         self.cfg = cfg
         self.worker_id = worker_id
         self.drift_errors = list(drift_errors)  # blocking drift findings, from the latest check (8.4.5)
@@ -93,25 +80,26 @@ class BaseExecutor:
             except ValueError:
                 raise NeedsAction(PAYLOAD_UNREADABLE, "binding") from None
             self._stop_if_drift_affects(op, payload)
+            state = ExecutionState(self, op)
             if op.last_error_class == ErrorClass.UNCERTAIN:
-                self._reconcile(op, payload)
+                self.connector.reconcile(op.step, payload, state)
             while op.step != Step.DONE:
-                getattr(self, f"_step_{op.step}")(op, payload)
+                step = op.step
+                self.connector.run_step(step, payload, state)
+                if op.step == step:
+                    raise RuntimeError("Connector returned without advancing the delivery step")
             self._deliver(op)
         except Cancelled:
             log.info("operation %s cancelled: consent no longer allows updates", op.id)
         except NeedsAction as exc:
             self._needs_action(op, exc.code, exc.detail)
-        except e.PrimeroError as exc:
+        except e.ConnectorError as exc:
             self._handle_error(op, exc)
         except LeaseLost:
             raise  # logged by run(); never treated as a crash
         except Exception as exc:  # a crash: unknown whether anything was sent, so reconcile, and cap the loop
             log.error("operation %s: unexpected %s", op.id, type(exc).__name__)
             self._crashed(op)
-
-    def _reconcile(self, op, payload):
-        raise NotImplementedError
 
     def _stop_if_drift_affects(self, op, payload):
         """Hold this operation when a drift finding affects what it would send (section 8.4.5).
@@ -140,12 +128,33 @@ class BaseExecutor:
         """
         if send:
             self._stop_if_consent_withdrawn(op)
+            if (
+                op.destination_id
+                and op.destination_id != LEGACY_DESTINATION
+                and not Route.objects.filter(
+                    pk=op.route_id,
+                    enabled=True,
+                    destination__enabled=True,
+                    destination_id=op.destination_id,
+                    source_id=op.client_id,
+                    operation_types__contains=[op.type],
+                )
+                .exclude(approved_by="")
+                .exclude(data_sharing_reference="")
+                .exists()
+            ):
+                raise NeedsAction(NeedsActionCode.VALIDATION, "destination_route_inactive")
+        timeout = (
+            self.connection.connect_timeout + self.connection.read_timeout
+            if self.connection
+            else settings.PRIMERO["CONNECT_TIMEOUT"] + settings.PRIMERO["READ_TIMEOUT"]
+        )
         renew_lease(
             op,
             self.worker_id,
             settings.PRIMERO["LEASE_SECONDS"],
             require_live=True,
-            min_remaining=settings.PRIMERO["CONNECT_TIMEOUT"] + settings.PRIMERO["READ_TIMEOUT"],
+            min_remaining=timeout,
         )
         attempt = Attempt.objects.create(
             operation=op, attempt_no=op.attempt_count, step=op.step, worker_id=self.worker_id
@@ -154,7 +163,7 @@ class BaseExecutor:
         outcome, http_status, code = "ok", None, None
         try:
             return fn()
-        except e.PrimeroError as exc:
+        except e.ConnectorError as exc:
             outcome, http_status, code = exc.error_class, exc.http_status, (exc.code or exc.reason)[:64]
             raise
         finally:
@@ -180,7 +189,7 @@ class BaseExecutor:
                 operation=op,
                 data={"step": step},
             )
-        circuit.record_success(self.worker_id)
+        circuit.record_success(self.worker_id, op.destination_id or LEGACY_DESTINATION)
 
     def _deliver(self, op):
         with transaction.atomic():
@@ -205,8 +214,8 @@ class BaseExecutor:
             )
         log.info("operation %s delivered", op.id)
 
-    def _handle_error(self, op, exc: e.PrimeroError):
-        circuit_open = self._feed_circuit(exc)
+    def _handle_error(self, op, exc: e.ConnectorError):
+        circuit_open = self._feed_circuit(op, exc)
         if isinstance(exc, e.AuthError) and op.last_error_class != ErrorClass.UNCERTAIN:
             self._park(op, OperationStatus.RETRY_WAIT, ErrorClass.AUTH, exc, 0)
             return
@@ -240,15 +249,15 @@ class BaseExecutor:
             delay = max(capped_retry_after(exc.retry_after), self._jittered(op.retries_used))
             self._retry_or_fail(op, exc, delay)
 
-    def _feed_circuit(self, exc) -> bool:
+    def _feed_circuit(self, op, exc) -> bool:
         """Tell the breaker what this failure says about Primero. Returns True if it is open."""
         if isinstance(exc, e.AuthError):
-            circuit.open_for_auth(self.worker_id)
+            circuit.open_for_auth(self.worker_id, op.destination_id or LEGACY_DESTINATION)
             return True
         if exc.circuit_signal:  # connection failure, timeout, 502-504
-            return circuit.record_transient_failure(self.worker_id)
+            return circuit.record_transient_failure(self.worker_id, op.destination_id or LEGACY_DESTINATION)
         if exc.http_status is not None:  # a definite answer, even a 4xx: Primero is reachable
-            circuit.record_reachable(self.worker_id)
+            circuit.record_reachable(self.worker_id, op.destination_id or LEGACY_DESTINATION)
         return False
 
     def _retry_or_fail(self, op, exc, delay):
@@ -392,10 +401,10 @@ class BaseExecutor:
         op.referral.refresh_from_db()
         if not consent_blocks_updates(op.referral):
             return
-        if op.type == OperationType.CREATE_REFERRAL and (
-            op.step != Step.CREATE_CASE or op.attempts.filter(step=Step.CREATE_CASE).exists()
-        ):
-            raise NeedsAction(NeedsActionCode.CONSENT_WITHDRAWN, op.step)
+        if op.type == OperationType.CREATE_REFERRAL:
+            first_step = self.connector.steps(op.type)[0]
+            if op.step != first_step or op.attempts.filter(step=first_step).exists():
+                raise NeedsAction(NeedsActionCode.CONSENT_WITHDRAWN, op.step)
         with transaction.atomic():
             guarded_update(
                 op,
@@ -420,235 +429,29 @@ class BaseExecutor:
         return intervals[min(index, len(intervals) - 1)] * 60
 
 
-class CreateReferralExecutor(BaseExecutor):
-    # -- steps -------------------------------------------------------------------
+class ExecutionState:
+    """Bind connector calls to one claimed row so all writes use the same guards."""
 
-    def _step_create_case(self, op, payload):
-        self._stop_if_consent_withdrawn(op)
-        result = self._call(
-            op, lambda: self.client.create_case(op.referral.primero_case_uuid, payload["case"]["data"]), send=True
-        )
-        if result is CreateResult.EXISTS and not self._case_is_ours(op, payload):
-            raise NeedsAction(NeedsActionCode.UUID_CONFLICT, "create_case")
-        if result is CreateResult.EXISTS and self._create_readback_failed_before(op):
-            # An earlier try created the case but the read-back showed lost fields. The case exists, so
-            # this create answered 409. Write the create body again as a PATCH (idempotent: scalars are
-            # set, subform rows merge by `unique_id`; the case is not referred yet, so nobody else has
-            # edited it) and read it back: only a case whose mapped fields are all saved may be referred.
-            fields = {key: value for key, value in payload["case"]["data"].items() if key != "module_id"}
-            self._call(op, lambda: self.client.patch_case(op.referral.primero_case_uuid, fields), send=True)
-        # On EXISTS the case may already carry our referral (restore, replay): the refer step
-        # reads the referral list before it sends anything.
-        self._advance(op, Step.REFER, LinkageState.CASE_CREATED)
+    def __init__(self, executor: OperationExecutor, operation: Operation):
+        self.executor = executor
+        self.operation = operation
+        self.mapping = executor.cfg
 
-    @staticmethod
-    def _create_readback_failed_before(op) -> bool:
-        return op.attempts.filter(step=Step.CREATE_CASE, error_code=e.FieldsNotSaved.CODE).exists()
+    def call(self, fn, *, send=False):
+        return self.executor._call(self.operation, fn, send=send)
 
-    def _step_refer(self, op, payload):
-        """Read, then write: never POST a referral while ours is already on the case."""
-        self._stop_if_consent_withdrawn(op)
-        if getattr(op, "_refer_checked", False) is False and self._referral_present(op, payload):
-            self._record_reconciled(op, "found")
-            self._advance(op, Step.FETCH_DISPLAY_ID, LinkageState.REFERRED)
-            return
-        try:
-            self._call(
-                op,
-                lambda: self.client.refer_case(op.referral.primero_case_uuid, payload["referral"]["data"]),
-                send=True,
-            )
-        except (e.Unprocessable, e.BadRequest) as exc:
-            raise NeedsAction(NeedsActionCode.REFERRAL_REFUSED, exc.field or "refer") from None
-        self._advance(op, Step.FETCH_DISPLAY_ID, LinkageState.REFERRED)
+    def advance(self, step, linkage=None):
+        self.executor._advance(self.operation, step, linkage)
 
-    def _step_fetch_display_id(self, op, payload):
-        """Not blocking: the referral is already delivered; the display ID can be filled in later."""
-        try:
-            case = self._call(
-                op, lambda: self.client.get_case(op.referral.primero_case_uuid, payload["readback_fields"])
-            )
-        except e.PrimeroError:
-            case = None
-        display_id = (case or {}).get("case_id_display")
-        if display_id:
-            op.referral.primero_case_display_id = str(display_id)[:64]
-            op.referral.save(update_fields=["primero_case_display_id", "updated_at"])
-        self._advance(op, Step.DONE, None)
+    def check_consent(self):
+        self.executor._stop_if_consent_withdrawn(self.operation)
 
-    # -- reconciliation (section 8.7) ---------------------------------------------
+    def clear_uncertain(self):
+        guarded_update(self.operation, self.executor.worker_id, last_error_class=None)
 
-    def _referral_present(self, op, payload) -> bool:
-        """Is our own referral already on the case?
-
-        Matches recipient, service and notes written by the gateway (the transitions list
-        exposes `notes`). The notes come from the mapping's `notes_template`, which carries a
-        referral_ref. A resubmission after a gateway database restore (section 10.8) gets a
-        new referral_ref for the same case, so notes matching the template with *any*
-        gateway referral_ref also count as ours: the case UUID is per OPENCHS referral, and a
-        case gets at most one gateway referral (a second referral for the same OPENCHS case is
-        refused at intake, and re-referral is not supported). A referral to the same user and
-        service with other notes is somebody else's and does not match. If matching referrals
-        exist but none exposes notes, nothing can be decided: needs_action.
-        """
-        wanted = payload["referral"]["data"]
-        rows = self._call(op, lambda: self.client.list_referrals(op.referral.primero_case_uuid))
-        same = [
-            r
-            for r in rows
-            if r.get("transitioned_to") == wanted.get("transitioned_to") and r.get("service") == wanted.get("service")
-        ]
-        text = (wanted.get("notes") or "").strip()
-        if text and any((r.get("notes") or "").strip() == text for r in same):
-            return True
-        pattern = gateway_notes_pattern(self.cfg.referral.get("notes_template", ""))
-        if pattern and any(pattern.fullmatch((r.get("notes") or "").strip()) for r in same):
-            return True
-        if any(_blank(r.get("notes")) for r in same):
-            raise NeedsAction(RECONCILE_AMBIGUOUS, "refer")
-        return False
-
-    def _record_reconciled(self, op, decision):
-        record(
-            "reconciled",
-            ActorType.SYSTEM,
-            self.worker_id,
-            referral=op.referral,
-            operation=op,
-            data={"step": op.step, "reason_code": decision},
-        )
-
-    def _reconcile(self, op, payload):
-        """Decide from a read whether the uncertain step took effect. Errors here keep it unresolved."""
-        uuid = op.referral.primero_case_uuid
-        if op.step == Step.CREATE_CASE:
-            case = self._call(op, lambda: self.client.get_case(uuid, [self._reference_field()]))
-            if case is None:
-                decision = "resend"
-            elif self._matches_reference(case, payload):
-                decision = "found"
-            else:
-                raise NeedsAction(NeedsActionCode.UUID_CONFLICT, "create_case")
-        elif op.step == Step.REFER:
-            decision = "found" if self._referral_present(op, payload) else "resend"
-            op._refer_checked = True  # the list was just read: the step need not read again
-        else:
-            decision = "resend"  # reads are safe to repeat
-
-        self._record_reconciled(op, decision)
-        if decision == "found":
-            next_step = Step.REFER if op.step == Step.CREATE_CASE else Step.FETCH_DISPLAY_ID
-            linkage = LinkageState.CASE_CREATED if op.step == Step.CREATE_CASE else LinkageState.REFERRED
-            self._advance(op, next_step, linkage)
-        else:
-            guarded_update(op, self.worker_id, last_error_class=None)
-
-    def _case_is_ours(self, op, payload) -> bool:
-        case = self._call(op, lambda: self.client.get_case(op.referral.primero_case_uuid, [self._reference_field()]))
-        return case is not None and self._matches_reference(case, payload)
-
-    def _reference_field(self) -> str:
-        return self.cfg.reference_target or "id"
-
-    def _matches_reference(self, case: dict, payload: dict) -> bool:
-        field = self.cfg.reference_target
-        if not field:
-            return True  # the UUID itself is ours by construction
-        return str(case.get(field)) == str(payload["case"]["data"].get(field))
-
-
-def _is_subform(value) -> bool:
-    return isinstance(value, list) and bool(value) and isinstance(value[0], dict)
-
-
-class SendUpdateExecutor(BaseExecutor):
-    """Send Update: patch -> done (section 8.6). Re-referral is refused at intake.
-
-    A PATCH merges subform rows by `unique_id`, so a repeated PATCH is harmless when every
-    row carries one (the client refuses rows without). `complete_partial` must never
-    overwrite what a Ministry user already entered: the current values are read first and
-    non-empty targets are dropped. `correction` may overwrite (it has a required reason).
-    """
-
-    def _step_patch(self, op, payload):
-        self._stop_if_consent_withdrawn(op)
-        data = payload["patch"]["data"]
-        guarded = self._guarded_targets(op, payload, data)
-        if guarded:
-            data, dropped = self._without_existing_values(op, data, guarded)
-            if dropped:
-                record(
-                    "reconciled",
-                    ActorType.SYSTEM,
-                    self.worker_id,
-                    referral=op.referral,
-                    operation=op,
-                    data={"step": op.step, "reason_code": "kept_existing_values", "count": dropped},
-                )
-            if not data:
-                self._advance(op, Step.DONE, None)
-                return
-        # A permanent refusal is classified by _handle_error (needs_action).
-        self._call(op, lambda: self.client.patch_case(op.referral.primero_case_uuid, data), send=True)
-        self._advance(op, Step.DONE, None)
-
-    @staticmethod
-    def _guarded_targets(op, payload, data: dict) -> set[str]:
-        """Targets that must never overwrite a value already in Primero.
-
-        complete_partial: every scalar. Any update type: the targets the mapping marks
-        `complete_partial_only` (identity fields). `correction` (with its reason) may overwrite.
-        """
-        scalars = {key for key, value in data.items() if not _is_subform(value)}
-        if op.update_type == UpdateType.COMPLETE_PARTIAL:
-            return scalars
-        return scalars & set(payload.get("complete_partial_only") or [])
-
-    def _without_existing_values(self, op, data: dict, keys: set[str]) -> tuple[dict, int]:
-        """Drop the guarded targets that already hold a value in Primero."""
-        current = self._call(op, lambda: self.client.get_case(op.referral.primero_case_uuid, sorted(keys)))
-        if current is None:
-            raise NeedsAction(NeedsActionCode.NOT_FOUND, "patch")
-        kept = {k: v for k, v in data.items() if k not in keys or _blank(current.get(k))}
-        return kept, len(data) - len(kept)
-
-    def _reconcile(self, op, payload):
-        """Read the case and look for our subform `unique_id`s (or values).
-
-        A PATCH is idempotent by `unique_id` (confirmed upstream), so when the read cannot
-        show that it was applied it is safe to resend.
-        """
-        data = payload["patch"]["data"]
-        uuid = op.referral.primero_case_uuid
-        case = self._call(op, lambda: self.client.get_case(uuid, sorted(data)))
-        if case is None:
-            raise NeedsAction(NeedsActionCode.NOT_FOUND, "patch")
-        guarded = self._guarded_targets(op, payload, data)
-        decision = "found" if self._applied(case, data, guarded) else "resend"
-        record(
-            "reconciled",
-            ActorType.SYSTEM,
-            self.worker_id,
-            referral=op.referral,
-            operation=op,
-            data={"step": op.step, "reason_code": decision},
-        )
-        if decision == "found":
-            self._advance(op, Step.DONE, None)
-        else:
-            guarded_update(op, self.worker_id, last_error_class=None)
-
-    @staticmethod
-    def _applied(case: dict, data: dict, guarded: frozenset | set = frozenset()) -> bool:
-        for key, wanted in data.items():
-            have = case.get(key)
-            if _is_subform(wanted):
-                present = {r.get("unique_id") for r in have or [] if isinstance(r, dict)}
-                if not {r["unique_id"] for r in wanted if isinstance(r, dict)} <= present:
-                    return False
-            elif key in guarded:
-                if _blank(have):  # still empty: the fill-only update has not filled it
-                    return False
-            elif have != wanted:
-                return False
-        return True
+    def reconciled(self, reason, *, count=None):
+        op = self.operation
+        data = {"step": op.step, "reason_code": reason}
+        if count is not None:
+            data["count"] = count
+        record("reconciled", ActorType.SYSTEM, self.executor.worker_id, referral=op.referral, operation=op, data=data)

@@ -9,7 +9,7 @@ prints counts only.
 
 from django.core.management.base import BaseCommand
 
-from primero.client import PrimeroClient
+from primero.connectors.primero.client import PrimeroClient
 from primero.services.progress import poll_progress
 
 

@@ -24,6 +24,7 @@ from django.db.models.functions import Now
 
 from primero.alerts import raise_alert
 from primero.audit.writer import record
+from primero.destinations import LEGACY_DESTINATION, destination_filter, destination_key
 from primero.enums import ActorType, AttemptOutcome, ErrorClass, OperationStatus
 from primero.models import Operation, Outage
 
@@ -43,24 +44,38 @@ class RecoveryResult:
     backlog: int
 
 
-def run(actor: str, *, closed_at: datetime, failures: int, streak_started_at: datetime | None = None):
+def run(
+    actor: str,
+    *,
+    closed_at: datetime,
+    failures: int,
+    streak_started_at: datetime | None = None,
+    destination_id: str = LEGACY_DESTINATION,
+):
     """Recover from the open outage. Returns None when there is none (another worker already did it)."""
     from primero.services.submission import consent_blocks_updates
 
     with transaction.atomic():
-        outage = Outage.objects.select_for_update().filter(closed_at__isnull=True).order_by("-opened_at").first()
+        outage = (
+            Outage.objects.select_for_update()
+            .filter(destination_filter(destination_id), closed_at__isnull=True)
+            .order_by("-opened_at")
+            .first()
+        )
         if outage is None:
             return None
         duration = max(int((closed_at - outage.opened_at).total_seconds()), 0)
         since = min(streak_started_at or outage.opened_at, outage.opened_at)
 
+        operations = Operation.objects.filter(destination_filter(destination_id))
+
         # Step 2: everything waiting gets its full retry budget again.
-        reset = Operation.objects.filter(status=OperationStatus.RETRY_WAIT, retries_used__gt=0).update(retries_used=0)
+        reset = operations.filter(status=OperationStatus.RETRY_WAIT, retries_used__gt=0).update(retries_used=0)
 
         # Step 3: transient failures of the streak are queued again (their budget ran out because of the outage).
         requeued = 0
         failed = (
-            Operation.objects.select_for_update(of=("self",))
+            operations.select_for_update(of=("self",))
             .filter(
                 status=OperationStatus.FAILED,
                 last_error_class=ErrorClass.TRANSIENT,
@@ -104,9 +119,9 @@ def run(actor: str, *, closed_at: datetime, failures: int, streak_started_at: da
         outage.save(update_fields=["closed_at", "failures_seen", "operations_requeued"])
 
         # Step 4: tell the operators a backlog is being delivered.
-        backlog = Operation.objects.filter(status__in=claimable_statuses()).count()
+        backlog = operations.filter(status__in=claimable_statuses()).count()
         if backlog and drain.rate_per_minute() > 0:  # without a drain nothing would resolve it
-            raise_alert("backlog_draining", BACKLOG_ALERT_KEY)
+            raise_alert("backlog_draining", destination_key(BACKLOG_ALERT_KEY, destination_id))
         record(
             "outage_recovered",
             ActorType.SYSTEM,

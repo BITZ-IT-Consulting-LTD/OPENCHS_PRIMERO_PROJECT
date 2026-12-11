@@ -10,13 +10,18 @@ from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied
 from django.core.validators import RegexValidator
+from django.db import models
 from django.http import HttpResponseRedirect
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
 from django.utils.html import format_html, format_html_join
 
-from . import reference_admin  # noqa: F401 (registers the reference-set admin)
+from . import (
+    connection_admin,  # noqa: F401 (registers connection approval admin)
+    reference_admin,  # noqa: F401 (registers the reference-set admin)
+)
 from .audit.writer import record
+from .destinations import LEGACY_DESTINATION
 from .enums import ActorType, OperationStatus
 from .models import (
     Alert,
@@ -489,7 +494,10 @@ class GatewayStateAdmin(ReadOnlyOperatorAdmin):
 
     @admin.action(description="Clear circuit / auth pause (select the circuit row)", permissions=["operate"])
     def clear_circuit(self, request, queryset):
-        rows = [(row.key, row.key) for row in queryset.filter(key="circuit")]
+        rows = [
+            (row.key, row.key)
+            for row in queryset.filter(models.Q(key="circuit") | models.Q(key__startswith="circuit@"))
+        ]
         if not rows:
             self.message_user(request, "Select the circuit row.", messages.ERROR)
             return None
@@ -500,5 +508,7 @@ class GatewayStateAdmin(ReadOnlyOperatorAdmin):
             "clear_circuit",
             rows,
             reverse("admin:primero_gatewaystate_changelist"),
-            lambda _id, data: ops.clear_circuit(actor, data["reason_code"]),
+            lambda key, data: ops.clear_circuit(
+                actor, data["reason_code"], destination_id=key.partition("@")[2] or LEGACY_DESTINATION
+            ),
         )

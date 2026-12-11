@@ -314,3 +314,7 @@ OPENCHS_REFERENCE = {
     "token": env("OPENCHS_REFSET_TOKEN", ""),
     "source_id": env("OPENCHS_REFSET_SOURCE_ID", ""),
 }
+
+# Exact host names. Non-public destinations also need an explicit approved network.
+GATEWAY_DESTINATION_ALLOWED_HOSTS = frozenset(v.lower() for v in env_list("GATEWAY_DESTINATION_ALLOWED_HOSTS"))
+GATEWAY_DESTINATION_ALLOWED_NETWORKS = env_list("GATEWAY_DESTINATION_ALLOWED_NETWORKS")

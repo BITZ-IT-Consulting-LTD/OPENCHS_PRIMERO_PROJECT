@@ -11,14 +11,15 @@ from django.db.models.functions import Now
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from primero.client.auth import Credentials
+from primero.connectors import connector_for
+from primero.connectors.primero.client.auth import Credentials
 from primero.crypto.payload import cipher
 from primero.mapping.config import get_mapping
 from primero.mock_primero import store
 from primero.models import AuditEvent, ClientCredential, GatewayState, Operation
 from primero.services.submission import submit_create_referral, submit_update
 from primero.worker import backoff, circuit
-from primero.worker.executors import CreateReferralExecutor
+from primero.worker.executors import OperationExecutor
 from primero.worker.loop import Worker
 from primero.worker.queue import POISON_CODE, LeaseLost, after, claim, renew_lease, sweep_expired_leases
 
@@ -226,7 +227,7 @@ def test_two_workers_with_lease_expiry_never_double_refer(submit, worker, make_c
     case_id = str(op.referral.primero_case_uuid)
 
     cfg = get_mapping()
-    CreateReferralExecutor(make_client(read_timeout=1), cfg, "worker-a").run(stalled)  # A wakes up
+    OperationExecutor(connector_for(client=make_client(read_timeout=1)), cfg, "worker-a").run(stalled)  # A wakes up
     assert store.case_count() == 1 and store.referral_count(case_id) == 1
     assert len([r for r in store.requests_made("POST") if r[1] == "/cases"]) == 1 and len(refer_posts(case_id)) == 1
     assert reload(op).status == "delivered"  # A could not overwrite B's result
@@ -236,7 +237,7 @@ def test_stalled_worker_past_its_lease_sends_nothing(submit, make_client):
     op = submit()
     stalled = claim("worker-a", 1, 300)[0]
     Operation.objects.filter(id=op.id).update(lease_until=after(-5))  # expired, sweeper has not acted yet
-    CreateReferralExecutor(make_client(read_timeout=1), get_mapping(), "worker-a").run(stalled)
+    OperationExecutor(connector_for(client=make_client(read_timeout=1)), get_mapping(), "worker-a").run(stalled)
     assert store.requests_made("POST") == [] and store.case_count() == 0
 
 
@@ -283,7 +284,7 @@ def test_repeated_crashes_park_the_operation(submit, worker, monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("synthetic crash")
 
-    monkeypatch.setattr(worker.client, "create_case", boom)
+    monkeypatch.setattr(worker.connector.client, "create_case", boom)
     op = submit()
     statuses = []
     for _ in range(3):
@@ -361,12 +362,12 @@ def test_4xx_and_plain_500_never_open_the_circuit(submit, worker, settings):
 def test_half_open_is_single_flight(make_client):
     put_state(state="half_open")
     client = make_client()
-    assert circuit.claim_limit(client, 5, "worker-a") == 1
-    assert circuit.claim_limit(client, 5, "worker-b") == 0  # a test is already in flight
+    assert circuit.claim_limit(client.probe, 5, "worker-a") == 1
+    assert circuit.claim_limit(client.probe, 5, "worker-b") == 0  # a test is already in flight
     state = GatewayState.objects.get(key="circuit")
     state.value["half_open_until"] = "2000-01-01T00:00:00+00:00"  # the tester crashed: token expired
     state.save()
-    assert circuit.claim_limit(client, 5, "worker-b") == 1
+    assert circuit.claim_limit(client.probe, 5, "worker-b") == 1
 
 
 def test_half_open_closes_on_a_definite_4xx_answer(submit, worker):
@@ -382,7 +383,7 @@ def test_probe_delay_is_jittered(make_client, settings):
     settings.PRIMERO = {**settings.PRIMERO, "CIRCUIT_COOLDOWN_SECONDS": 600}
     put_state(state="open", failures=5, probe_delay=600, next_probe_at="2000-01-01T00:00:00+00:00")
     store.set_scenario("down_for:3600")
-    circuit.claim_limit(make_client(), 5, "worker-a")  # the probe fails
+    circuit.claim_limit(make_client().probe, 5, "worker-a")  # the probe fails
     waits = GatewayState.objects.get(key="circuit").value
     assert waits["probe_delay"] == 900  # doubled, capped
     assert parse_datetime(waits["next_probe_at"]) <= timezone.now() + timedelta(seconds=901)

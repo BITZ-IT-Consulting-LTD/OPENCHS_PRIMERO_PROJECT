@@ -58,12 +58,45 @@ class ClientCredential(models.Model):
         return self.name
 
 
+class Destination(models.Model):
+    """One gateway destination. The legacy Primero connection still reads its environment settings."""
+
+    code = models.SlugField(max_length=48, primary_key=True)
+    name = models.CharField(max_length=100)
+    connector_type = models.SlugField(max_length=40)
+    enabled = models.BooleanField(default=False)
+    environment = models.CharField(max_length=24, default="development")
+    connection = models.JSONField(default=dict, blank=True)
+
+    def __str__(self):
+        return self.name
+
+
+class Route(models.Model):
+    source = models.ForeignKey(ClientCredential, on_delete=models.PROTECT, related_name="routes")
+    destination = models.ForeignKey(Destination, on_delete=models.PROTECT, related_name="routes")
+    code = models.CharField(max_length=64)
+    enabled = models.BooleanField(default=False)
+    legacy = models.BooleanField(default=False, editable=False)
+    operation_types = ArrayField(models.CharField(max_length=20), default=list, blank=True)
+    data_sharing_reference = models.CharField(max_length=150, blank=True)
+    approved_by = models.CharField(max_length=150, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["source", "code"], name="uq_route_source_code")]
+
+    def __str__(self):
+        return self.code
+
+
 class Referral(models.Model):
     """Permanent link between an OPENCHS referral and the Primero case."""
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     referral_ref = models.CharField(max_length=32, unique=True)
     client = models.ForeignKey(ClientCredential, on_delete=models.PROTECT, related_name="referrals")
+    destination = models.ForeignKey(Destination, null=True, on_delete=models.PROTECT)
+    route = models.ForeignKey(Route, on_delete=models.PROTECT, null=True)
     openchs_case_id = models.CharField(max_length=64, db_index=True)
     openchs_referral_id = models.CharField(max_length=64)
     service_code = models.CharField(max_length=64)
@@ -142,6 +175,8 @@ class Operation(models.Model):
     )
     referral = models.ForeignKey(Referral, on_delete=models.PROTECT, related_name="operations")
     client = models.ForeignKey(ClientCredential, on_delete=models.PROTECT, related_name="operations")
+    destination = models.ForeignKey(Destination, null=True, on_delete=models.PROTECT)
+    route = models.ForeignKey(Route, on_delete=models.PROTECT, null=True)
     type = models.CharField(max_length=20, choices=OperationType.choices)
     update_type = models.CharField(max_length=40, choices=UpdateType.choices, null=True, blank=True)
     idempotency_key = models.CharField(max_length=100)
@@ -233,7 +268,7 @@ class AuditEvent(models.Model):
 class GatewayState(models.Model):
     """Gateway-wide runtime state held as single rows (`circuit`, which also holds the login pause, and `drain`)."""
 
-    key = models.CharField(max_length=50, primary_key=True)
+    key = models.CharField(max_length=80, primary_key=True)
     value = models.JSONField(default=dict)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -339,7 +374,9 @@ class CallbackAttempt(models.Model):
 
 
 class Outage(models.Model):
-    """One row per Primero outage (circuit opened, then closed)."""
+    """One row per destination outage (circuit opened, then closed)."""
+
+    destination = models.ForeignKey(Destination, null=True, on_delete=models.PROTECT)
 
     opened_at = models.DateTimeField(db_default=Now())
     closed_at = models.DateTimeField(null=True, blank=True)
@@ -444,3 +481,22 @@ class SamplePayload(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["draft", "kind"], name="uq_draft_sample_kind")]
+
+
+class ConfigChange(models.Model):
+    class Kind(models.TextChoices):
+        DESTINATION = "destination"
+        ROUTE = "route"
+
+    kind = models.CharField(max_length=12, choices=Kind.choices)
+    proposed = models.JSONField()
+    base_hash = models.CharField(max_length=64, blank=True, editable=False)
+    created_by = models.ForeignKey("auth.User", on_delete=models.PROTECT, related_name="proposed_gateway_connections")
+    approved_by = models.ForeignKey(
+        "auth.User", on_delete=models.PROTECT, null=True, editable=False, related_name="approved_gateway_connections"
+    )
+    created_at = models.DateTimeField(db_default=Now())
+    approved_at = models.DateTimeField(null=True, editable=False)
+
+    class Meta:
+        permissions = [("approve_configchange", "Approve a gateway connection change")]

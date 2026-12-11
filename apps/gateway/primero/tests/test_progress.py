@@ -7,7 +7,7 @@ from django.core.management import call_command
 from django.test import Client
 from django.utils import timezone
 
-from primero.client.errors import ConnectFailed
+from primero.connectors.errors import ConnectFailed
 from primero.mapping.config import get_mapping
 from primero.mock_primero import store
 from primero.models import AuditEvent, CallbackOutbox, GatewayState, JobRun, Operation, Referral, StatusEvent

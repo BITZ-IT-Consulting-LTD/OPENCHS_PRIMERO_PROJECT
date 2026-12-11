@@ -12,7 +12,7 @@ from primero.mock_primero import store
 from primero.models import AuditEvent, ClientCredential, ConsentRecord, GatewayState, Operation, Outage, Referral
 from primero.services.submission import record_consent, submit_create_referral, submit_update
 from primero.worker import circuit
-from primero.worker.executors import BaseExecutor
+from primero.worker.executors import OperationExecutor
 from primero.worker.loop import Worker
 
 from .factories import create_client_key, referral_body
@@ -191,7 +191,7 @@ def test_withdrawal_before_the_worker_looks_cancels_a_queued_create(client_cred,
 def test_withdrawal_between_claim_and_consent_check_stops_a_create(client_cred, workers, monkeypatch):
     submit_create_referral(client_cred, "cn-2", referral_body())
     referral = Referral.objects.get()
-    gate = Gate(BaseExecutor, "_stop_if_consent_withdrawn")
+    gate = Gate(OperationExecutor, "_stop_if_consent_withdrawn")
     (worker,) = workers(1)
     thread, errors = start_thread(worker.tick)
     assert gate.reached.wait(WAIT)  # claimed (status sending), about to check consent
@@ -209,7 +209,7 @@ def test_withdrawal_while_the_case_is_being_created_holds_the_create_before_the_
     submit_create_referral(client_cred, "cn-3", referral_body())
     referral = Referral.objects.get()
     (worker,) = workers(1)
-    gate = Gate(worker.client, "create_case")  # consent was checked; the request is about to go out
+    gate = Gate(worker.connector.client, "create_case")  # consent was checked; the request is about to go out
     thread, errors = start_thread(worker.tick)
     assert gate.reached.wait(WAIT)
     withdraw(client_cred, referral.referral_ref)
@@ -232,7 +232,7 @@ def test_withdrawal_during_an_update_in_flight_sends_nothing_after_it(client_cre
     submit_update(client_cred, referral.referral_ref, "cn-upd-2", update(2))
     first, second = Operation.objects.filter(type="send_update").order_by("seq")
     (worker,) = workers(1)
-    gate = Gate(worker.client, "patch_case")
+    gate = Gate(worker.connector.client, "patch_case")
     thread, errors = start_thread(worker.tick)
     assert gate.reached.wait(WAIT)
     sent_before = len(writes())
@@ -251,7 +251,7 @@ def test_withdrawal_during_an_update_in_flight_sends_nothing_after_it(client_cre
 def test_withdrawal_between_claim_and_consent_check_cancels_an_update(client_cred, workers):
     referral = deliver_one(client_cred, workers)
     submit_update(client_cred, referral.referral_ref, "cn-upd-3", update(3))
-    gate = Gate(BaseExecutor, "_stop_if_consent_withdrawn")
+    gate = Gate(OperationExecutor, "_stop_if_consent_withdrawn")
     (worker,) = workers(1)
     sent_before = len(writes())
     thread, errors = start_thread(worker.tick)

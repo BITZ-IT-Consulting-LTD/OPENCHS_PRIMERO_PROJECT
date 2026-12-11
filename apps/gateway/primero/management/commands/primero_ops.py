@@ -16,7 +16,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from primero.client import PrimeroClient
+from primero.connectors.primero.client import PrimeroClient
 from primero.enums import OperationStatus
 from primero.management.actors import actor_name
 from primero.mapping.config import MappingConfigError, get_mapping

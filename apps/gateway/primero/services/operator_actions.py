@@ -19,6 +19,7 @@ from django.db.models.functions import Now
 from primero.alerts import resolve_alert
 from primero.audit.writer import record
 from primero.crypto.payload import cipher
+from primero.destinations import LEGACY_DESTINATION, destination_filter, destination_key
 from primero.enums import (
     ActorType,
     AttemptOutcome,
@@ -265,7 +266,10 @@ def cancel(operation_id, actor: str, reason_code: str) -> Operation:
             )
         if op.status not in CANCELLABLE:
             raise OperatorActionError(f"Cancel is not possible from status {op.status}.")
-        if op.type == OperationType.CREATE_REFERRAL and op.step != Step.CREATE_CASE:
+        first_step = Step.SEND if op.step == Step.SEND else Step.CREATE_CASE
+        if op.type == OperationType.CREATE_REFERRAL and (
+            op.step != first_step or (op.step == Step.SEND and op.attempts.exists())
+        ):
             raise OperatorActionError(
                 "The case already exists in Primero, so this referral can no longer be cancelled."
             )
@@ -317,11 +321,26 @@ def resolve_uncertain(operation_id, actor: str, reason_code: str, *, exists: boo
         )
     with transaction.atomic():
         op = _locked(operation_id)
-        if op.status != OperationStatus.UNRESOLVED:
+        rest_write = op.step == Step.SEND
+        rest_ambiguous = (
+            rest_write
+            and op.status == OperationStatus.NEEDS_ACTION
+            and op.needs_action_code == NeedsActionCode.RECONCILE_AMBIGUOUS
+        )
+        if op.status != OperationStatus.UNRESOLVED and not rest_ambiguous:
             raise OperatorActionError(f"Resolve needs status unresolved, not {op.status}.")
+        previous = op.status
         fields: dict = {}
+        if rest_ambiguous:
+            fields.update(needs_action_code=None, needs_action_detail=None)
         referral = op.referral
-        if exists:
+        if exists and rest_write:
+            if not evidence:
+                raise OperatorActionError("Enter a short evidence reference for the confirmed destination write.")
+            fields["step"] = Step.DONE
+            if op.type == OperationType.CREATE_REFERRAL:
+                referral.linkage_state = LinkageState.REFERRED
+        elif exists:
             if op.type != OperationType.CREATE_REFERRAL:
                 raise OperatorActionError("Only a Create Referral operation can be resolved as existing.")
             if op.step == Step.CREATE_CASE:
@@ -336,7 +355,9 @@ def resolve_uncertain(operation_id, actor: str, reason_code: str, *, exists: boo
             if evidence:
                 referral.primero_case_display_id = evidence
         elif referral.linkage_state == LinkageState.UNRESOLVED:
-            referral.linkage_state = LinkageState.PENDING if op.step == Step.CREATE_CASE else LinkageState.CASE_CREATED
+            referral.linkage_state = (
+                LinkageState.PENDING if op.step in (Step.CREATE_CASE, Step.SEND) else LinkageState.CASE_CREATED
+            )
         referral.save(update_fields=["primero_case_display_id", "linkage_state", "updated_at"])
         Operation.objects.filter(pk=op.pk).update(
             status=OperationStatus.QUEUED,
@@ -355,7 +376,7 @@ def resolve_uncertain(operation_id, actor: str, reason_code: str, *, exists: boo
             referral=referral,
             operation=op,
             data={
-                "previous_status": OperationStatus.UNRESOLVED,
+                "previous_status": previous,
                 "status": OperationStatus.QUEUED,
                 "step": fields.get("step", op.step),
                 "resolution": "exists" if exists else "absent",
@@ -368,23 +389,23 @@ def resolve_uncertain(operation_id, actor: str, reason_code: str, *, exists: boo
     return op
 
 
-def clear_circuit(actor: str, reason_code: str) -> str:
+def clear_circuit(actor: str, reason_code: str, *, destination_id: str = LEGACY_DESTINATION) -> str:
     """open or half_open -> closed (also clears an authentication pause). Returns the previous state."""
     reason = _reason(reason_code, CIRCUIT_REASONS)
     with transaction.atomic():
-        row = circuit._locked_state()
+        row = circuit._locked_state(destination_id)
         previous = row.value["state"]
         if previous == circuit.CLOSED:
             raise OperatorActionError("The circuit is already closed.")
         row.value = {"state": circuit.CLOSED, "failures": 0}
         row.save()
-        Outage.objects.filter(closed_at__isnull=True).update(closed_at=Now())
+        Outage.objects.filter(destination_filter(destination_id), closed_at__isnull=True).update(closed_at=Now())
         record(
             "circuit_closed",
             ActorType.OPERATOR,
             actor,
             data={"previous_status": previous, "status": circuit.CLOSED, "reason_code": reason},
         )
-        resolve_alert(circuit.ALERT_KEY)
+        resolve_alert(destination_key(circuit.ALERT_KEY, destination_id))
     log.info("circuit cleared by operator (was %s)", previous)
     return previous
