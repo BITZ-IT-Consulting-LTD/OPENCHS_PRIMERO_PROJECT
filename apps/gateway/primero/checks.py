@@ -116,12 +116,15 @@ def outbound_connection_configuration(app_configs, databases=None, **kwargs):
                 try:
                     missing = configured_destination(destination).missing_secrets()
                 except ValidationError:
-                    problems.append(Warning("An enabled destination has invalid outbound settings.", id="primero.E013"))
+                    problems.append(
+                        Warning(f"Destination {destination.pk} has invalid outbound settings.", id="primero.E013")
+                    )
                 else:
                     if missing:
                         problems.append(
                             Warning(
-                                f"Destination credential variable is not set: {', '.join(missing)}.", id="primero.E013"
+                                f"Destination {destination.pk}: credential variable is not set: {', '.join(missing)}.",
+                                id="primero.E013",
                             )
                         )
         if ("primero", "0019_reference_auth_modes") in migrated:
@@ -134,13 +137,17 @@ def outbound_connection_configuration(app_configs, databases=None, **kwargs):
                     missing = missing_env(config.auth_env_names())
                 except ReferenceError:
                     problems.append(
-                        Warning("An enabled reference connection has invalid outbound settings.", id="primero.E013")
+                        Warning(
+                            f"Reference connection {reference.pk} has invalid outbound settings.", id="primero.E013"
+                        )
                     )
                 else:
                     if missing:
                         problems.append(
                             Warning(
-                                f"Reference credential variable is not set: {', '.join(missing)}.", id="primero.E013"
+                                f"Reference connection {reference.pk}: "
+                                f"credential variable is not set: {', '.join(missing)}.",
+                                id="primero.E013",
                             )
                         )
     return problems

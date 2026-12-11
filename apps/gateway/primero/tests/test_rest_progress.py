@@ -9,6 +9,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from primero.connectors import connector_for
+from primero.destinations import destination_key
 from primero.enums import OperationStatus
 from primero.management.commands.primero_scheduler import run_due_jobs
 from primero.mapping import activation
@@ -95,6 +96,12 @@ def test_worker_and_scheduler_rest_readback(settings, admin_client, tmp_path, mo
 
     assert run_due_jobs()["progress_poll@rest-test"].startswith("checked 1, changed 1")
     alert = Alert.objects.get(kind="rest_progress_unmapped")
+    # One alert per destination: a repeat poll that still reads an unmapped value adds an occurrence only.
+    assert alert.dedup_key == destination_key("rest_progress_unmapped", destination.pk)
+    assert poll_rest_progress(destination).checked == 1
+    assert Alert.objects.filter(kind="rest_progress_unmapped").count() == 1
+    alert.refresh_from_db()
+    assert alert.occurrences == 2 and alert.resolved_at is None
     details = api.get(f"{BASE}/operations/{op.pk}").json()
     assert details["business_status"] == details["progress"]["business_status"] == "unmapped"
     assert StatusEvent.objects.filter(operation=op, kind="progress", destination=destination).count() == 1
@@ -114,7 +121,7 @@ def test_worker_and_scheduler_rest_readback(settings, admin_client, tmp_path, mo
     transport.value = "closed"
     assert poll_rest_progress(destination).changed == 1
     assert poll_rest_progress(destination).checked == 0
-    assert transport.reads == 3
+    assert transport.reads == 4
 
 
 @pytest.mark.parametrize(

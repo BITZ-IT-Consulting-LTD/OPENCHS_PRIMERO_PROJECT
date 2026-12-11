@@ -143,6 +143,8 @@ def poll_rest_progress(destination, batch=None):
     limit = batch if batch is not None else settings.PRIMERO["PROGRESS_BATCH"]
     connector = connector_for("rest", config=config, route_key=destination.pk)
     error_alert = destination_key("rest_progress_unavailable", destination.pk)
+    unmapped_alert = destination_key("rest_progress_unmapped", destination.pk)
+    saw_unmapped = False
     for referral in pollable_referrals(destination=destination.pk)[:limit]:
         report.checked += 1
         try:
@@ -153,11 +155,18 @@ def poll_rest_progress(destination, batch=None):
             break
         if not progress.case_found:
             report.case_missing += 1
+        saw_unmapped = saw_unmapped or progress.business_status == UNMAPPED_PROGRESS
         if _apply_rest(destination, referral, progress.business_status):
             report.changed += 1
     else:
         if report.checked:
             resolve_alert(error_alert)
+    # One alert per destination, not per referral: a new remote status value must not notify once per record.
+    # It resolves only when no referral of this destination still holds an unmapped status.
+    if saw_unmapped:
+        raise_alert("rest_progress_unmapped", unmapped_alert)
+    elif not Referral.objects.filter(destination=destination.pk, progress_business_status=UNMAPPED_PROGRESS).exists():
+        resolve_alert(unmapped_alert)
     return report
 
 
@@ -181,11 +190,6 @@ def _apply_rest(destination, referral, status):
     ).update(**values)
     if not updated:
         return False
-    alert = f"rest_progress_unmapped:{referral.pk}"
-    if status == UNMAPPED_PROGRESS:
-        raise_alert("rest_progress_unmapped", alert)
-    elif status:
-        resolve_alert(alert)
     if changed:
         record("progress_changed", ActorType.SYSTEM, ACTOR, referral=referral, data={"business_status": status})
     return changed

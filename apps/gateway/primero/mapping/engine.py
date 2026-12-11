@@ -139,31 +139,31 @@ def map_rule(ctx: dict, rule, cfg: MappingConfig, lookup_trace: list[dict] | Non
             present.append((path, raw))
     if not present:
         return source_paths(rule.source)[0], None
-    name, _, table = rule.transform.partition(":")
-    if name in ("lookup", "multi_lookup") and table in cfg.lookup_options:
-        path, raw = present[0]
-        if lookup_trace is not None:
-            from .hierarchy import resolve
+    from .hierarchy import resolve  # lazy: hierarchy imports the models
 
-            values = raw if name == "multi_lookup" and isinstance(raw, list) else [raw]
-            for value in values:
-                code = clean_text(str(value)).strip() if value is not None else ""
-                if code:
-                    resolved = resolve(cfg, table, code)
-                    lookup_trace.append({"path": path, "table": table, "origin": resolved.origin})
-        return path, apply_transform(rule.transform, raw, cfg)
+    name, _, table = rule.transform.partition(":")
+    is_lookup = name in ("lookup", "multi_lookup")
+    traced = lookup_trace is not None and is_lookup and table in cfg.lookup_options
     for path, raw in present:
         try:
-            return path, apply_transform(rule.transform, raw, cfg)
+            value = apply_transform(rule.transform, raw, cfg)
         except UnmappedValue:
             continue
-    name, _, table = rule.transform.partition(":")
-    fallback = cfg.lookups.get(table, {}).get(FALLBACK_CODE) if name in ("lookup", "multi_lookup") else None
+        if traced:
+            for item in raw if name == "multi_lookup" and isinstance(raw, list) else [raw]:
+                code = clean_text(str(item)).strip() if item is not None else ""
+                if code:
+                    origin = resolve(cfg, table, code, fallback=False).origin
+                    lookup_trace.append({"path": path, "table": table, "origin": origin})
+        return path, value
+    fallback = cfg.lookups.get(table, {}).get(FALLBACK_CODE) if is_lookup else None
     if fallback and fallback.get("approved"):
         if lookup_trace is not None:
             lookup_trace.append({"path": present[0][0], "table": table, "origin": "fallback"})
         value = fallback["primero_id"]
         return present[0][0], [value] if name == "multi_lookup" else value
+    if traced:
+        lookup_trace.append({"path": present[0][0], "table": table, "origin": "unmapped"})
     raise UnmappedValue(present[0][0])
 
 

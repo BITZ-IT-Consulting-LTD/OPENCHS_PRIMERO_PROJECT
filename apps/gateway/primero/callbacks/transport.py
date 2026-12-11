@@ -27,6 +27,7 @@ from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 from urllib3.exceptions import NewConnectionError
 from urllib3.poolmanager import PoolManager
 from urllib3.util import connection as urllib3_connection
+from urllib3.util.ssl_ import create_urllib3_context
 
 USER_AGENT = "openchs-primero-gateway/0.1"
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
@@ -144,8 +145,9 @@ class _PinnedAdapter(HTTPAdapter):
         https_pool = type(
             "HTTPSPool", (HTTPSConnectionPool,), {"ConnectionCls": _pinned(HTTPSConnection, self._policy)}
         )
-        context = ssl.create_default_context()
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        # urllib3's own context loads no default CAs: requests passes either certifi or the configured
+        # bundle, so a private CA bundle replaces public trust rather than adding to it.
+        context = create_urllib3_context(ssl_minimum_version=ssl.TLSVersion.TLSv1_2)
         self.poolmanager = PoolManager(
             num_pools=connections, maxsize=maxsize, block=block, ssl_context=context, **kwargs
         )

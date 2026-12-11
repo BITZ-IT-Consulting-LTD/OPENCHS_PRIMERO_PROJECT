@@ -154,3 +154,81 @@ def test_safeguarding_is_identical_before_mock_delivery(settings, tmp_path, kind
     assert "consent_withdrawn" in {i.code for i in prepare_update(update, cfg, route=route).issues}
     route.envelope_profile = {"allow_vital_interests": False}
     assert "vital_interests_not_allowed" in {i.code for i in prepare_create(body, cfg, "SYNTHETIC", route=route).issues}
+
+
+@pytest.mark.django_db
+def test_legacy_route_keeps_case_uuid_and_replay_across_the_generic_alias():
+    """An OPENCHS body and the same body sent with `source_record_id` are one request on the legacy route."""
+    from rest_framework.test import APIClient
+
+    from primero.identifiers import primero_case_uuid
+    from primero.models import Referral
+
+    from .factories import create_client_key
+
+    api = APIClient()
+    api.credentials(HTTP_AUTHORIZATION=f"Bearer {create_client_key('openchs-legacy')}")
+    body = referral_body({"openchs_referral_id": "R-ALIAS-1"})
+
+    def post(payload, key="legacy-alias-0001"):
+        return api.post(f"{BASE}/referrals", payload, format="json", HTTP_IDEMPOTENCY_KEY=key)
+
+    first = post(body)
+    assert first.status_code == 202, first.json()
+    referral = Referral.objects.get()
+    # The deterministic case UUID still comes from the client name and the source record id.
+    assert referral.primero_case_uuid == primero_case_uuid("openchs-legacy", "R-ALIAS-1")
+
+    aliased = json.loads(json.dumps(body, default=str))
+    aliased["referral"]["source_record_id"] = aliased["referral"].pop("openchs_referral_id")
+    replay = post(aliased)
+    assert replay.status_code == 200  # a replay answers with the stored result
+    assert replay.json()["operation_id"] == first.json()["operation_id"]
+
+    both = json.loads(json.dumps(body, default=str))
+    both["referral"]["source_record_id"] = "R-ALIAS-1"
+    assert post(both).json()["operation_id"] == first.json()["operation_id"]
+
+    # A new key with the same record id is still a duplicate, whichever name carries it.
+    assert post(aliased, key="legacy-alias-0002").status_code == 409
+    assert Operation.objects.count() == 1 and Referral.objects.count() == 1
+
+
+@pytest.mark.django_db
+def test_reapproving_a_route_without_a_profile_keeps_the_approved_profile(settings):
+    from primero.services.connection_config import route_values
+
+    settings.GATEWAY_DESTINATION_ALLOWED_HOSTS = frozenset({"destination.test"})
+    source, _ = add_source("profile-keep")
+    destination = Destination.objects.create(**proposal(settings))
+    route = add_route(source, "keep", destination)
+    route.envelope_profile = {"name": "generic"}
+    route.save(update_fields=["envelope_profile"])
+    data = {
+        "source": source.name,
+        "code": "keep",
+        "destination": destination.pk,
+        "enabled": True,
+        "operation_types": [OperationType.CREATE_REFERRAL],
+        "data_sharing_reference": "Synthetic",
+    }
+    assert route_values(data)["envelope_profile"] == {"name": "generic"}
+    assert route_values({**data, "envelope_profile": {}})["envelope_profile"] == {}
+
+
+def test_reference_crawl_stops_at_its_time_budget():
+    import time
+
+    from primero.services.openchs_reference import _read_category
+
+    session = MagicMock()
+    with pytest.raises(ReferenceError, match="time budget"):
+        _read_category(session, "https://vocabulary.test/x", None, 0, deadline=time.monotonic() - 1)
+    session.get.assert_not_called()
+
+
+def test_schema_upload_with_an_oversized_integer_is_a_clean_refusal():
+    from primero.connectors.rest_schema import SchemaError, _read_document
+
+    with pytest.raises(SchemaError):
+        _read_document(b'{"type": "object", "maxLength": ' + b"9" * 5000 + b"}")

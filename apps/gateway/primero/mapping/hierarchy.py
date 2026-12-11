@@ -32,17 +32,26 @@ class Resolution:
     target: str | None
 
 
-def resolve(cfg, table, code):
+def inherits(cfg, table) -> bool:
+    """True when this table resolves a code through its pinned source tree (`inherit: true`)."""
+    return bool((getattr(cfg, "lookup_options", {}).get(table) or {}).get("inherit"))
+
+
+def resolve(cfg, table, code, *, fallback=True):
+    """The row for `code`, or its nearest ancestor's row; then the explicit `"*"` row when `fallback`."""
     rows = cfg.lookups[table]
     parents = cfg.parents.get(table, {})
-    current = code
-    while current:
+    current, seen = code, set()
+    while current and current not in seen:
+        seen.add(current)
         if current in rows:
             row = rows[current]
             if not row["approved"] or not row["primero_id"]:
                 return Resolution("unmapped", current, None)
             return Resolution("set" if current == code else "inherited", current, row["primero_id"])
         current = parents.get(current)
+    if not fallback:
+        return Resolution("unmapped", None, None)
     fallback = rows.get("*")
     if fallback and fallback["approved"]:
         return Resolution("fallback", "*", fallback["primero_id"])

@@ -108,7 +108,12 @@ def route_values(data, *, lock=False):
         or (data["enabled"] and not destination.enabled)
     ):
         raise ValidationError("Choose an active source and a configured, enabled destination.")
-    profile_data = data.get("envelope_profile", {})
+    # A proposal that omits the profile keeps the route's approved one; it never silently resets it.
+    if "envelope_profile" in data:
+        profile_data = data["envelope_profile"]
+    else:
+        current = Route.objects.filter(source=source, code=data["code"]).values_list("envelope_profile", flat=True)
+        profile_data = current.first() or {}
     try:
         profile = envelope_profile(profile_data)
     except ValueError as exc:
@@ -143,8 +148,12 @@ def reference_values(data, *, resolve=False):
     source = ClientCredential.objects.filter(name=data["source"], is_active=True, revoked_at__isnull=True).first()
     if source is None:
         raise ValidationError("Choose an active source.")
-    reference_format = data.get("reference_format", "openchs")
-    fetch_config = data.get("fetch_config", {})
+    # A proposal that omits the format or fetch settings keeps the approved ones; it never resets them.
+    current = ReferenceConnection.objects.filter(source=source, name=data["name"]).values(
+        "reference_format", "fetch_config"
+    ).first() or {"reference_format": "openchs", "fetch_config": {}}
+    reference_format = data.get("reference_format", current["reference_format"])
+    fetch_config = data.get("fetch_config", current["fetch_config"])
     try:
         validate_schedule(data["root"], data["refresh_minutes"], reference_format, fetch_config)
         base, config = reference_auth(data["base_url"], data["connection"], resolve=resolve)

@@ -68,7 +68,11 @@ def detail(request, pk):
     draft = get_object_or_404(MappingDraft, pk=pk)
     error = preview = None
     lookup_trace = []
-    cfg = workbench.prepared(draft)[0]
+    try:
+        cfg = workbench.prepared(draft)[0]
+    except MappingConfigError:
+        # For example a pinned reference version that no longer exists: say so instead of a server error.
+        return HttpResponseBadRequest("This draft cannot be opened: its mapping or pinned reference tree is invalid.")
     table = request.GET.get("table") or next(iter(cfg.lookups), "")
     if table and table not in cfg.lookups:
         return HttpResponseBadRequest("Unknown table.")

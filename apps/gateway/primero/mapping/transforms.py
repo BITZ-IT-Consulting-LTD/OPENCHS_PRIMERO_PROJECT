@@ -119,10 +119,11 @@ def constant(raw, arg, cfg):
 
 
 def _lookup_one(value, table: str, cfg) -> str:
-    if table in getattr(cfg, "lookup_options", {}):
-        from .hierarchy import resolve
+    from .hierarchy import inherits, resolve
 
-        resolved = resolve(cfg, table, _text(value))
+    if inherits(cfg, table):
+        # The "*" row is applied by the engine only after every source level failed.
+        resolved = resolve(cfg, table, _text(value), fallback=False)
         if resolved.target is None:
             raise UnmappedValue(table)
         return resolved.target

@@ -179,11 +179,12 @@ def submit_create_referral(
     referral_in = body["referral"]
     explicit_route = choose_route(client, referral_in)
     scope = explicit_route.pk if explicit_route else 0
-    confirm_profile(explicit_route, expected_profile)
     fp = fingerprint(body)
+    # A resend of an accepted request replays its stored result, even if the route's profile changed since.
     replay = _replay(client, idempotency_key, fp, scope)
     if replay:
         return replay
+    confirm_profile(explicit_route, expected_profile)
 
     if explicit_route:
         require_route(explicit_route, OperationType.CREATE_REFERRAL)
