@@ -5,10 +5,14 @@ engine, so they are defined once.
 """
 
 import re
+from functools import cached_property, partial
+from unicodedata import normalize
 
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework import serializers
+
+from primero.services.envelope import envelope_profile
 
 
 class UtcOffsetDateTimeField(serializers.DateTimeField):
@@ -25,7 +29,6 @@ class UtcOffsetDateTimeField(serializers.DateTimeField):
         return super().to_internal_value(value)
 
 
-ABR_ID = re.compile(r"^[01]\d{5}[12]\d{5}$")
 IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9_-]{8,100}$")
 
 
@@ -36,8 +39,15 @@ class ConsentSerializer(serializers.Serializer):
     supervisor_authorised_by = serializers.CharField(max_length=150, required=False, allow_null=True, allow_blank=True)
 
 
+def validate_identifier(value, *, field, pattern):
+    if not re.fullmatch(pattern, value):
+        code = "invalid_abr_id" if field == "abr_id" else "invalid"
+        raise serializers.ValidationError("invalid", code=code)
+
+
 class ReferralEnvelopeSerializer(serializers.Serializer):
     openchs_referral_id = serializers.CharField(max_length=64)
+    source_record_id = serializers.CharField(max_length=64, required=False)
     service_code = serializers.CharField(max_length=64, required=False)
     route_code = serializers.CharField(max_length=64, required=False)
     initiated_by = serializers.CharField(max_length=150)
@@ -46,10 +56,48 @@ class ReferralEnvelopeSerializer(serializers.Serializer):
     partial = serializers.BooleanField(default=False)
     reporter_anonymous = serializers.BooleanField()
     supervisor_consulted = serializers.BooleanField(default=False)
-    abr_id = serializers.CharField(max_length=12, required=False, allow_blank=True, allow_null=True)
     consent = ConsentSerializer()
 
+    @property
+    def profile(self):
+        return self.root.profile if self.parent is not None else envelope_profile(self.context.get("profile"))
+
+    def get_fields(self):
+        fields = super().get_fields()
+        profile = self.profile
+        field = profile.identifier_field
+        if field:
+            fields[field] = serializers.CharField(
+                max_length=12 if profile.name == "openchs" and field == "abr_id" else 64,
+                required=False,
+                allow_blank=True,
+                allow_null=True,
+                validators=[partial(validate_identifier, field=field, pattern=profile.identifier_pattern)]
+                if profile.identifier_pattern
+                else [],
+            )
+        elif profile.name == "generic":
+            fields["abr_id"] = serializers.CharField(max_length=64, required=False, allow_blank=True, allow_null=True)
+        fields["reporter_anonymous"].required = False
+        fields["consent"].required = profile.consent_required
+        for name in profile.required:
+            fields[name].required = True
+            fields[name].default = serializers.empty
+            if name == field:
+                fields[name].allow_blank = fields[name].allow_null = False
+        return fields
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict) and "source_record_id" in data and "openchs_referral_id" not in data:
+            data = {**data, "openchs_referral_id": data["source_record_id"]}
+        return super().to_internal_value(data)
+
     def validate(self, data):
+        alias = data.pop("source_record_id", None)
+        if alias is not None and normalize("NFC", alias) != normalize("NFC", data["openchs_referral_id"]):
+            raise serializers.ValidationError(
+                {"source_record_id": serializers.ErrorDetail("mismatch", code="mismatch")}
+            )
         code = data.get("route_code") or data.get("service_code")
         if not code:
             raise serializers.ValidationError({"service_code": serializers.ErrorDetail("required", code="required")})
@@ -58,17 +106,40 @@ class ReferralEnvelopeSerializer(serializers.Serializer):
         data["service_code"] = code
         return data
 
-    def validate_abr_id(self, value):
-        if value and not ABR_ID.match(value):
-            raise serializers.ValidationError("invalid", code="invalid_abr_id")
-        return value
+
+def canonical_case(case):
+    if "source_case_id" not in case:
+        return case
+    alias = case["source_case_id"]
+    if not isinstance(alias, str) or not alias.strip() or len(alias) > 64:
+        raise serializers.ValidationError({"source_case_id": serializers.ErrorDetail("invalid", code="invalid")})
+    canonical = case.get("id", alias)
+    if (
+        isinstance(canonical, bool)
+        or not isinstance(canonical, (int, str))
+        or (normalize("NFC", str(canonical)) != normalize("NFC", alias))
+    ):
+        raise serializers.ValidationError({"source_case_id": serializers.ErrorDetail("mismatch", code="mismatch")})
+    return {**{key: value for key, value in case.items() if key != "source_case_id"}, "id": canonical}
 
 
 class CreateReferralSerializer(serializers.Serializer):
     referral = ReferralEnvelopeSerializer()
     case = serializers.DictField()
 
+    @cached_property
+    def profile(self):
+        if "profile" in self.context:
+            return envelope_profile(self.context["profile"])
+        from primero.services.routes import route_envelope
+
+        data = self.initial_data
+        return route_envelope(self.context.get("source"), data.get("referral") if isinstance(data, dict) else None)
+
     def validate_case(self, case):
+        case = canonical_case(case)
+        if self.profile.name == "generic" and "id" not in case:
+            return case
         if self.context.get("source_routing"):
             if not isinstance(case.get("id"), str) or not case["id"].strip() or len(case["id"]) > 64:
                 raise serializers.ValidationError({"id": serializers.ErrorDetail("required", code="required")})
@@ -98,6 +169,9 @@ class SendUpdateSerializer(serializers.Serializer):
     update = UpdateEnvelopeSerializer()
     consent = ConsentSerializer(required=False)
     case = serializers.DictField()
+
+    def validate_case(self, case):
+        return canonical_case(case)
 
 
 class ConsentDecisionSerializer(serializers.Serializer):

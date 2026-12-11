@@ -32,11 +32,19 @@ from primero.enums import (
 )
 from primero.identifiers import new_referral_ref
 from primero.mapping.config import MappingConfig, MappingConfigError, get_mapping
-from primero.mapping.engine import build_create, build_update, consent_issues
+from primero.mapping.engine import Issue, build_create, build_update, consent_issues
 from primero.models import ClientCredential, ConsentRecord, Operation, Referral
 
 from .queries import consent_body, get_referral, intake_body
-from .routes import choose_route, legacy_route, require_route, require_source_contract, route_connector, route_mapping
+from .routes import (
+    checked_profile,
+    choose_route,
+    legacy_route,
+    require_route,
+    require_source_contract,
+    route_connector,
+    route_mapping,
+)
 
 log = logging.getLogger("primero.submission")
 
@@ -68,14 +76,16 @@ def _encrypt(bundle: dict, operation_id: uuid.UUID, case_uuid: uuid.UUID) -> tup
         raise ApiError(503, "not_ready") from None
 
 
-def check_create(body: dict, client=None) -> tuple[MappingConfig, list[dict]]:
+def check_create(body: dict, client=None, *, expected_profile=None) -> tuple[MappingConfig, list[dict]]:
     """Dry run of the create checks: the same mapping and rules as a real submission, nothing stored."""
     route = choose_route(client, body["referral"]) if client else None
     if route:
         require_route(route, OperationType.CREATE_REFERRAL)
-        route_connector(route)
+    confirm_profile(route, expected_profile)
     cfg = route_mapping(route) if route else active_mapping()
-    result = build_create(body, cfg, "LSR-VALIDATE", rest=is_rest(route))
+    result = prepare_create(body, cfg, "LSR-VALIDATE", route=route)
+    if route and result.ok:
+        route_connector(route)
     issues = [issue.as_dict() for issue in result.issues]
     return cfg, [
         {"path": "referral.service_code", "code": "inactive"} if i["code"] == "service_inactive" else i for i in issues
@@ -84,6 +94,32 @@ def check_create(body: dict, client=None) -> tuple[MappingConfig, list[dict]]:
 
 def is_rest(route) -> bool:
     return route is not None and route.destination.connector_type == "rest"
+
+
+def confirm_profile(route, expected_profile):
+    if expected_profile is not None and checked_profile(route) != expected_profile:
+        raise ApiError(503, "not_ready")
+
+
+def prepare_create(body, cfg, referral_ref, *, route=None, trace=False):
+    profile = checked_profile(route)
+    result = build_create(body, cfg, referral_ref, trace=trace, rest=is_rest(route))
+    consent = body["referral"].get("consent")
+    if profile.consent_required and not consent:
+        issue = Issue("referral.consent", "required")
+        if issue not in result.issues:
+            result.issues.append(issue)
+    if consent and consent["lawful_basis"] == "vital_interests" and not profile.allow_vital_interests:
+        result.issues.append(Issue("referral.consent.lawful_basis", "vital_interests_not_allowed"))
+    return result
+
+
+def prepare_update(body, cfg, *, route=None, trace=False):
+    profile = checked_profile(route)
+    result = build_update(body, cfg, trace=trace, rest=is_rest(route))
+    if body.get("consent", {}).get("lawful_basis") == "vital_interests" and not profile.allow_vital_interests:
+        result.issues.append(Issue("consent.lawful_basis", "vital_interests_not_allowed"))
+    return result
 
 
 def _nfc(value) -> str:
@@ -141,10 +177,13 @@ def _refuse_second_referral(client: ClientCredential, case_id: str, referral_id:
         )
 
 
-def submit_create_referral(client: ClientCredential, idempotency_key: str, body: dict) -> SubmissionResult:
+def submit_create_referral(
+    client: ClientCredential, idempotency_key: str, body: dict, *, expected_profile=None
+) -> SubmissionResult:
     referral_in = body["referral"]
     explicit_route = choose_route(client, referral_in)
     scope = explicit_route.pk if explicit_route else 0
+    confirm_profile(explicit_route, expected_profile)
     fp = fingerprint(body)
     replay = _replay(client, idempotency_key, fp, scope)
     if replay:
@@ -160,7 +199,7 @@ def submit_create_referral(client: ClientCredential, idempotency_key: str, body:
 
     agent = referral_in["initiated_by"]
     referral_ref = new_referral_ref()
-    result = build_create(body, cfg, referral_ref, rest=rest)
+    result = prepare_create(body, cfg, referral_ref, route=explicit_route)
     if not result.ok:
         record(
             "validation_rejected",
@@ -171,18 +210,18 @@ def submit_create_referral(client: ClientCredential, idempotency_key: str, body:
         raise ApiError(422, "validation_failed", [issue.as_dict() for issue in result.issues])
 
     openchs_referral_id = _referral_id_for_intake(client, referral_in["openchs_referral_id"], scope)
-    case_id = _nfc(body["case"]["id"])
+    case_id = _nfc(body["case"].get("id", ""))
     connector = route_connector(explicit_route)
     case_uuid = connector.remote_id(client.name, openchs_referral_id)
     operation_id = uuid.uuid4()
     ciphertext, key_id = _encrypt(result.payload_bundle, operation_id, case_uuid)
-    consent = referral_in["consent"]
+    consent = referral_in.get("consent") or {}
     decision = {
-        "consent_status": consent["status"],
-        "lawful_basis": consent["lawful_basis"],
-        "consent_obtained_from": consent["obtained_from"],
+        "consent_status": consent.get("status", ""),
+        "lawful_basis": consent.get("lawful_basis", ""),
+        "consent_obtained_from": consent.get("obtained_from", ""),
         "consent_authorised_by": (consent.get("supervisor_authorised_by") or "").strip(),
-        "consent_updated_at": Now(),
+        "consent_updated_at": Now() if consent else None,
         "emergency": bool(referral_in.get("emergency")),
         "partial": bool(referral_in.get("partial")),
         "supervisor_consulted": bool(referral_in.get("supervisor_consulted")),
@@ -193,14 +232,15 @@ def submit_create_referral(client: ClientCredential, idempotency_key: str, body:
             route = (
                 require_route(explicit_route, OperationType.CREATE_REFERRAL, locked=True) if explicit_route else None
             )
-            _lock_case(client, case_id, scope)
-            _refuse_second_referral(client, case_id, openchs_referral_id, scope)
+            if case_id:
+                _lock_case(client, case_id, scope)
+                _refuse_second_referral(client, case_id, openchs_referral_id, scope)
             route = route or legacy_route(client, referral_in["service_code"])
             resubmission = _cancelled_referral(client, openchs_referral_id, scope)
             if resubmission:
                 # Same deterministic case UUID and the same referral_ref: the earlier create was cancelled
                 # before any case existed. The referral notes must name the ref OPENCHS already holds.
-                result = build_create(body, cfg, resubmission.referral_ref, rest=rest)
+                result = prepare_create(body, cfg, resubmission.referral_ref, route=explicit_route)
                 ciphertext, key_id = _encrypt(result.payload_bundle, operation_id, case_uuid)
                 Referral.objects.filter(pk=resubmission.pk).update(
                     openchs_case_id=case_id,
@@ -249,8 +289,7 @@ def submit_create_referral(client: ClientCredential, idempotency_key: str, body:
                 "mapping_version": cfg.version,
                 "mapping_hash": cfg.hash,
                 "openchs_client": client.name,
-                "consent_status": consent["status"],
-                "lawful_basis": consent["lawful_basis"],
+                **({"consent_status": consent["status"], "lawful_basis": consent["lawful_basis"]} if consent else {}),
                 "authorised_by": decision["consent_authorised_by"],
                 "emergency": decision["emergency"],
                 "partial": decision["partial"],
@@ -321,7 +360,7 @@ def submit_update(client: ClientCredential, referral_ref: str, idempotency_key: 
     cfg = route_mapping(route) if route else active_mapping()
     connector = route_connector(route)
     agent = update["initiated_by"]
-    result = build_update(body, cfg, rest=is_rest(route))
+    result = prepare_update(body, cfg, route=route)
     if not result.ok:
         record(
             "validation_rejected",
@@ -393,7 +432,9 @@ def submit_update(client: ClientCredential, referral_ref: str, idempotency_key: 
 
 
 def has_vital_interests_override(referral: Referral) -> bool:
-    return referral.lawful_basis == "vital_interests" and bool(referral.consent_authorised_by.strip())
+    if referral.lawful_basis != "vital_interests" or not referral.consent_authorised_by.strip():
+        return False
+    return checked_profile(referral.route).allow_vital_interests
 
 
 def consent_blocks_updates(referral: Referral) -> bool:
@@ -448,6 +489,8 @@ def record_consent(client: ClientCredential, referral_ref: str, idempotency_key:
         "supervisor_authorised_by": body.get("supervisor_authorised_by"),
     }
     issues = consent_issues(shape, "consent", on_update=True)
+    if shape["lawful_basis"] == "vital_interests" and not checked_profile(referral.route).allow_vital_interests:
+        issues.append(Issue("consent.lawful_basis", "vital_interests_not_allowed"))
     if issues:
         raise ApiError(422, "validation_failed", [issue.as_dict() for issue in issues])
     authorised_by = (body.get("supervisor_authorised_by") or "").strip()

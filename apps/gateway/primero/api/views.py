@@ -89,9 +89,11 @@ class ReferralsView(APIView):
     def post(self, request):
         key = idempotency_key(request)
         source = request.user.credential
-        serializer = CreateReferralSerializer(data=request.data, context={"source_routing": source.routing_enabled})
+        serializer = CreateReferralSerializer(
+            data=request.data, context={"source_routing": source.routing_enabled, "source": source}
+        )
         serializer.is_valid(raise_exception=True)
-        result = submit_create_referral(request.user.credential, key, serializer.validated_data)
+        result = submit_create_referral(source, key, serializer.validated_data, expected_profile=serializer.profile)
         return Response(result.body, status=result.http_status)
 
 
@@ -101,10 +103,12 @@ class ValidateReferralView(APIView):
     def post(self, request):
         source = request.user.credential
         cfg = None if source.routing_enabled else active_mapping()
-        serializer = CreateReferralSerializer(data=request.data, context={"source_routing": source.routing_enabled})
+        serializer = CreateReferralSerializer(
+            data=request.data, context={"source_routing": source.routing_enabled, "source": source}
+        )
         if serializer.is_valid():
             try:
-                cfg, issues = check_create(serializer.validated_data, source)
+                cfg, issues = check_create(serializer.validated_data, source, expected_profile=serializer.profile)
             except ApiError as exc:
                 if exc.error_code != "service_inactive":
                     raise

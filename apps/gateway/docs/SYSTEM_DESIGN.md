@@ -666,6 +666,21 @@ Request: an envelope (`referral`) plus the helpline case object (`case`). Append
 
 **One live referral per case (until re-referral is defined).** The case UUID is derived from `openchs_referral_id`, so a second referral for the same child under a new `openchs_referral_id` would open a second Primero case. Intake therefore refuses a create whose `case.id` already has a live referral under the same client: 409 `case_already_referred`, with the existing `referral_ref` in `fields`. A referral whose create operations were all cancelled before reaching Primero is not live and does not block. The check runs in the same transaction that stores the referral, under a transaction-scoped advisory lock keyed on the client and case id, so two concurrent submissions for one case produce exactly one referral. Sending more information about the child is a Send Update; a genuine second referral of the same case needs the re-referral rules (§6.3, not built).
 
+**Source-scoped envelope profiles.** Create accepts `referral.source_record_id` as an alias for
+`referral.openchs_referral_id`. In Create and Send Update, `case.source_case_id` is an alias for
+`case.id`. If supplied together, the corresponding identifiers must match after Unicode
+normalisation. The aliases share the same idempotency, duplicate detection and deterministic remote
+ID. Existing responses keep `openchs_referral_id`. A generic route can omit the case identifier;
+when it supplies one, case-level duplicate detection also applies within the route.
+
+The approved route `envelope_profile` defaults to `openchs`, with `reporter_anonymous` required and the
+existing optional `abr_id` format. The `generic` profile can require selected envelope fields, name a
+source identifier field and validate it with a bounded regex. Routes require the same consent and
+lawful-basis checks before delivery to either connector. A non-Primero route can explicitly approve
+consent as not applicable when its data-sharing agreement permits it. Declined or withdrawn consent
+and vital-interests overrides still follow the safeguarding rules when a consent decision is
+provided. Routes can disable the vital-interests override.
+
 **Identifier normalisation.** `openchs_referral_id` and `case.id` are stored in Unicode NFC, so one id typed or composed two ways is one referral. An id already stored in another form keeps that form and its `primero_case_uuid`: the UUID derivation never changes for stored referrals, so reconciliation still finds their cases.
 
 Processing:

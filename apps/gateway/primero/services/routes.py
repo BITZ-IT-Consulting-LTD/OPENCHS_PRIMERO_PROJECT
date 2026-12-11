@@ -2,12 +2,15 @@
 
 from django.conf import settings
 
+from primero.alerts import raise_alert, resolve_alert
 from primero.api.errors import ApiError
 from primero.connectors import connector_for
 from primero.destinations import LEGACY_DESTINATION
 from primero.mapping import activation
 from primero.mapping.config import MappingConfigError
 from primero.models import Destination, Route
+
+from .envelope import wire_profile
 
 
 def legacy_route(source, code: str) -> Route:
@@ -31,8 +34,32 @@ def legacy_route(source, code: str) -> Route:
 
 
 def require_source_contract(source):
+    alert = f"source_configuration:{source.pk}"
     if source.contract_version != 1 or (source.environment and source.environment != settings.PRIMERO["ENVIRONMENT"]):
+        raise_alert("source_configuration", alert)
         raise ApiError(403, "forbidden")
+    resolve_alert(alert)
+
+
+def route_envelope(source, envelope):
+    if not source or not source.routing_enabled or not isinstance(envelope, dict):
+        return wire_profile(None)
+    code = envelope.get("route_code") or envelope.get("service_code")
+    if not isinstance(code, str) or len(code) > 64:
+        return wire_profile(None)
+    route = Route.objects.filter(source=source, code=code.strip(), legacy=False).first()
+    return checked_profile(route)
+
+
+def checked_profile(route):
+    try:
+        profile = wire_profile(route)
+        if route and route.destination.connector_type == "primero" and not profile.consent_required:
+            raise ValueError
+        return profile
+    except ValueError:
+        raise_alert("route_configuration", f"route_configuration:{route.pk}")
+        raise ApiError(503, "not_ready") from None
 
 
 def choose_route(source, envelope):
@@ -58,7 +85,10 @@ def require_route(route, operation, *, locked=False):
             or destination.connector_type != route.destination.connector_type
         ):
             raise ApiError(503, "not_ready")
-        route = Route.objects.select_for_update().get(pk=route.pk)
+        stored_route = Route.objects.select_for_update().get(pk=route.pk)
+        if stored_route.envelope_profile != route.envelope_profile:
+            raise ApiError(503, "not_ready")
+        route = stored_route
         route.destination = destination
     if (
         not route.enabled
@@ -69,6 +99,8 @@ def require_route(route, operation, *, locked=False):
         or operation not in route.operation_types
     ):
         raise ApiError(422, "service_inactive", [{"path": "referral.route_code", "code": "inactive"}])
+    checked_profile(route)
+    resolve_alert(f"route_configuration:{route.pk}")
     return route
 
 

@@ -85,6 +85,7 @@ class Route(models.Model):
     operation_types = ArrayField(models.CharField(max_length=20), default=list, blank=True)
     data_sharing_reference = models.CharField(max_length=150, blank=True)
     approved_by = models.CharField(max_length=150, blank=True)
+    envelope_profile = models.JSONField(default=dict, blank=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["source", "code"], name="uq_route_source_code")]
@@ -462,6 +463,8 @@ class ReferenceConnection(models.Model):
     root = models.CharField(max_length=32)
     secret_env = models.CharField(max_length=128)
     auth_config = models.JSONField(default=dict, blank=True)
+    reference_format = models.CharField(max_length=12, default="openchs")
+    fetch_config = models.JSONField(default=dict, blank=True)
     refresh_minutes = models.PositiveIntegerField(default=1440)
     enabled = models.BooleanField(default=True)
     latest = models.ForeignKey("ReferenceSet", on_delete=models.PROTECT, null=True, editable=False)

@@ -41,6 +41,9 @@ class MappingResult:
 
 def resolve_path(ctx: dict, path: str):
     """`case.clients[0].contact_sex` -> value, or None when any segment is missing."""
+    path = {"referral.source_record_id": "referral.openchs_referral_id", "case.source_case_id": "case.id"}.get(
+        path, path
+    )
     value = ctx
     for part in path.split("."):
         match = PATH_SEGMENT.fullmatch(part)
@@ -90,6 +93,8 @@ def is_absent(value, cfg: MappingConfig) -> bool:
 def condition_holds(condition: str, ctx: dict) -> bool:
     negate = condition.startswith("not ")
     value = resolve_path(ctx, condition.removeprefix("not "))
+    if condition == "not referral.reporter_anonymous":
+        return value is False
     truthy = not is_blank(value) and value is not False
     return not truthy if negate else truthy
 
@@ -194,9 +199,12 @@ def build_create(
             case_data[rule.target] = value
 
     if rest:
-        issues += consent_issues(referral["consent"], "referral.consent")
-    else:
+        if consent := referral.get("consent"):
+            issues += consent_issues(consent, "referral.consent")
+    elif referral.get("consent"):
         issues += _consent(referral, cfg, case_data)
+    else:
+        issues.append(Issue("referral.consent", "required"))
     issues += _age_dob_issues(case_data, {t: source_paths(src)[-1] for t, src in sources.items()})
 
     reported = {issue.path for issue in issues}
@@ -224,7 +232,11 @@ def build_create(
         issues.append(Issue("referral.service_code", "service_inactive"))
     bundle = {
         "case": {"data": case_data},
-        "referral": {"data": build_referral_part(referral, service, referral_ref, cfg) if service else None},
+        "referral": {
+            "data": build_referral_part(referral, service, referral_ref, cfg)
+            if not rest and service and referral.get("consent")
+            else None
+        },
         "readback_fields": ["case_id_display"],
     }
     if rest:

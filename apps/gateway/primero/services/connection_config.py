@@ -21,6 +21,7 @@ from primero.destinations import LEGACY_DESTINATION, destination_key
 from primero.enums import OperationStatus, OperationType
 from primero.models import ClientCredential, ConfigChange, Destination, Operation, ReferenceConnection, Referral, Route
 
+from .envelope import envelope_profile
 from .openchs_reference import reference_auth, validate_schedule
 from .reference_sets import ReferenceError
 
@@ -82,7 +83,7 @@ def destination_values(data, *, resolve=False):
 
 
 def route_values(data, *, lock=False):
-    if not isinstance(data, dict) or data.keys() != ROUTE_FIELDS:
+    if not isinstance(data, dict) or not ROUTE_FIELDS <= data.keys() <= ROUTE_FIELDS | {"envelope_profile"}:
         raise ValidationError("Supply source, code, destination, enabled, operation types and data-sharing reference.")
     if not _plain(data["code"], 64) or not _plain(data["source"], 100) or not _slug(data["destination"]):
         raise ValidationError("Invalid source, route code or destination.")
@@ -107,6 +108,13 @@ def route_values(data, *, lock=False):
         or (data["enabled"] and not destination.enabled)
     ):
         raise ValidationError("Choose an active source and a configured, enabled destination.")
+    profile_data = data.get("envelope_profile", {})
+    try:
+        profile = envelope_profile(profile_data)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from None
+    if destination.connector_type == "primero" and not profile.consent_required:
+        raise ValidationError("Primero referral routes require consent.")
     config = _connection(destination.connector_type, destination.connection, resolve=False)
     if OperationType.SEND_UPDATE in types and isinstance(config, RestConfig) and not config.update_path:
         raise ValidationError("Configure the destination update path before enabling updates.")
@@ -117,11 +125,13 @@ def route_values(data, *, lock=False):
         "enabled": data["enabled"],
         "operation_types": list(dict.fromkeys(types)),
         "data_sharing_reference": data["data_sharing_reference"],
+        "envelope_profile": profile_data,
     }
 
 
 def reference_values(data, *, resolve=False):
-    if not isinstance(data, dict) or data.keys() != REFERENCE_FIELDS:
+    optional = {"reference_format", "fetch_config"}
+    if not isinstance(data, dict) or not REFERENCE_FIELDS <= data.keys() <= REFERENCE_FIELDS | optional:
         raise ValidationError("Supply source, name, HTTPS URL, root, refresh interval, enabled and connection.")
     if (
         not _plain(data["source"], 100)
@@ -133,8 +143,10 @@ def reference_values(data, *, resolve=False):
     source = ClientCredential.objects.filter(name=data["source"], is_active=True, revoked_at__isnull=True).first()
     if source is None:
         raise ValidationError("Choose an active source.")
+    reference_format = data.get("reference_format", "openchs")
+    fetch_config = data.get("fetch_config", {})
     try:
-        validate_schedule(data["root"], data["refresh_minutes"])
+        validate_schedule(data["root"], data["refresh_minutes"], reference_format, fetch_config)
         base, config = reference_auth(data["base_url"], data["connection"], resolve=resolve)
         if data["enabled"] and missing_env(config.auth_env_names()):
             raise ReferenceError("Set the referenced environment variables before enabling the connection.")
@@ -149,6 +161,8 @@ def reference_values(data, *, resolve=False):
         "refresh_minutes": data["refresh_minutes"],
         "secret_env": config.secret_env,
         "auth_config": data["connection"],
+        "reference_format": reference_format,
+        "fetch_config": fetch_config,
     }
 
 
@@ -162,7 +176,16 @@ def _base(kind, data):
     if kind == ConfigChange.Kind.REFERENCE:
         return _fingerprint(
             ReferenceConnection.objects.filter(source__name=data["source"], name=data["name"])
-            .values("base_url", "root", "refresh_minutes", "enabled", "secret_env", "auth_config")
+            .values(
+                "base_url",
+                "root",
+                "refresh_minutes",
+                "enabled",
+                "secret_env",
+                "auth_config",
+                "reference_format",
+                "fetch_config",
+            )
             .first()
         )
     return _fingerprint(
@@ -174,6 +197,7 @@ def _base(kind, data):
             "data_sharing_reference",
             "approved_by",
             "legacy",
+            "envelope_profile",
         )
         .first()
     )

@@ -31,6 +31,7 @@ from primero.mapping.config import MappingConfigError
 from primero.mapping.hierarchy import coverage
 from primero.models import GatewayState, ReferenceConnection, Route
 
+from .reference_json import fetch_json_tree, tree_options
 from .reference_sets import LIMIT, MAX_ROWS, ReferenceError, save_version, validate_rows
 
 
@@ -53,11 +54,13 @@ def reference_settings(base, root, secret_env, minutes):
     return reference_auth(base, {"secret_env": secret_env}, resolve=True)[0]
 
 
-def validate_schedule(root, minutes):
-    if not (
-        isinstance(root, str) and re.fullmatch(r"[0-9]{1,32}", root) and type(minutes) is int and 60 <= minutes <= 10080
-    ):
-        raise ReferenceError("Provide a numeric root and an interval of 60 to 10080 minutes.")
+def validate_schedule(root, minutes, reference_format="openchs", fetch_config=None):
+    if not isinstance(root, str) or len(root) > 32 or type(minutes) is not int or not 60 <= minutes <= 10080:
+        raise ReferenceError("Provide a valid root and an interval of 60 to 10080 minutes.")
+    if reference_format == "json_tree":
+        tree_options(fetch_config, root)
+    elif reference_format != "openchs" or fetch_config or not re.fullmatch(r"[0-9]{1,32}", root):
+        raise ReferenceError("Choose the OPENCHS numeric root or a configured JSON tree.")
 
 
 def configured_reference(connection):
@@ -65,17 +68,23 @@ def configured_reference(connection):
 
 
 def fetch_tree(source_id, root, *, configured=None):
-    if not re.fullmatch(r"[0-9]{1,32}", root):
-        raise ReferenceError("Invalid reference root.")
     if configured is not None:
         if configured.source_id != source_id or not configured.enabled:
             raise ReferenceError("Choose the source's reference connection.")
-        base, config = configured_reference(configured)
-        if missing_env(config.auth_env_names()):
-            raise ReferenceError("Set the read-only reference credential.")
-        return _read_tree(base, root, config=config)
+        return _read_configured(configured, root)
+    if not isinstance(root, str) or not re.fullmatch(r"[0-9]{1,32}", root):
+        raise ReferenceError("Invalid reference root.")
     base, token = _legacy_connection(source_id)
     return _read_tree(base, root, token=token)
+
+
+def _read_configured(connection, root, *, root_only=False):
+    base, config = configured_reference(connection)
+    validate_schedule(root, connection.refresh_minutes, connection.reference_format, connection.fetch_config)
+    if missing_env(config.auth_env_names()):
+        raise ReferenceError("Set the read-only reference credential.")
+    json_tree = connection.fetch_config if connection.reference_format == "json_tree" else None
+    return _read_tree(base, root, config=config, root_only=root_only, json_tree=json_tree)
 
 
 def _legacy_connection(source_id):
@@ -96,7 +105,7 @@ def _legacy_connection(source_id):
     return base, connection["token"]
 
 
-def _read_tree(base, root, *, token=None, config=None, root_only=False):
+def _read_tree(base, root, *, token=None, config=None, root_only=False, json_tree=None):
     pending = deque([root])
     seen = {root}
     rows = []
@@ -112,10 +121,18 @@ def _read_tree(base, root, *, token=None, config=None, root_only=False):
                 )
             else:
                 session.headers.update(bearer_headers(token))
+
+            def read(url):
+                nonlocal total_bytes
+                blob, total_bytes = _read_category(session, url, auth, total_bytes)
+                return json.loads(blob)
+
+            if json_tree is not None:
+                return fetch_json_tree(base, root, json_tree, read, root_only=root_only)
+
             while pending:
                 parent = pending.popleft()
-                chunk_buffer, total_bytes = _read_category(session, f"{base}/categories/{parent}", auth, total_bytes)
-                data = json.loads(chunk_buffer)
+                data = read(f"{base}/categories/{parent}")
                 children = data.get("subcategories") if isinstance(data, dict) else None
                 if not isinstance(children, list):
                     raise ReferenceError("Invalid reference response.")
@@ -176,9 +193,7 @@ def _read_category(session, url, auth, total_bytes):
 
 
 def test_reference_connection(connection):
-    base, config = configured_reference(connection)
-    validate_schedule(connection.root, connection.refresh_minutes)
-    _read_tree(base, connection.root, config=config, root_only=True)
+    _read_configured(connection, connection.root, root_only=True)
 
 
 def refresh(connection):
@@ -203,6 +218,8 @@ def refresh(connection):
                 root=connection.root,
                 secret_env=connection.secret_env,
                 auth_config=connection.auth_config,
+                reference_format=connection.reference_format,
+                fetch_config=connection.fetch_config,
                 name=connection.name,
             )
             .first()

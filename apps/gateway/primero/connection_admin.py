@@ -181,7 +181,7 @@ class DestinationAdmin(ConnectionStatusAdmin):
 
 @admin.register(ReferenceConnection)
 class ReferenceConnectionAdmin(ConnectionStatusAdmin):
-    list_display = ("name", "source", "enabled", "credential_state")
+    list_display = ("name", "source", "reference_format", "enabled", "credential_state")
 
     @staticmethod
     def credential_status(connection):

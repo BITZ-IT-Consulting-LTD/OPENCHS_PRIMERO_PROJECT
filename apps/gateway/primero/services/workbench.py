@@ -15,10 +15,11 @@ from primero.connectors.rest_schema import RestSchema
 from primero.enums import OperationType
 from primero.mapping import activation
 from primero.mapping.config import MappingConfigError, build_mapping
-from primero.mapping.engine import Issue, build_create, build_update
+from primero.mapping.engine import Issue
 from primero.mapping.hierarchy import coverage
 from primero.models import Destination, GatewayState, MappingDraft, ReferenceSet
 
+from .submission import prepare_create, prepare_update
 from .workbench_fields import current_rules, discover_fields, edit_rule, field_suggestions, score
 from .workbench_samples import parse_sample, read_sample, sample_paths, save_sample
 
@@ -90,12 +91,16 @@ def dry_run(cfg, kind, sample, *, route=None, schema=None):
     if not sample:
         file = "create_referral.json" if kind == "create" else "send_update.json"
         sample = (Path(settings.BASE_DIR) / "docs/examples" / file).read_text(encoding="utf-8")
-    _, payload = parse_sample(sample.encode("utf-8"), kind, source_routing=route is not None)
-    rest = route is not None and route.destination.connector_type == "rest"
+    _, payload = parse_sample(
+        sample.encode("utf-8"),
+        kind,
+        source_routing=route is not None,
+        profile=route.envelope_profile if route else None,
+    )
     result = (
-        build_create(payload, cfg, "SYNTHETIC-PREVIEW", trace=True, rest=rest)
+        prepare_create(payload, cfg, "SYNTHETIC-PREVIEW", trace=True, route=route)
         if kind == "create"
-        else build_update(payload, cfg, trace=True, rest=rest)
+        else prepare_update(payload, cfg, trace=True, route=route)
     )
     if schema is not None and "body" in result.payload_bundle:
         result.issues.extend(
