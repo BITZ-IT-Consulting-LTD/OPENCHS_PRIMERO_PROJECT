@@ -21,6 +21,28 @@ def load_tree(options):
     return {"source": ref.source.name, "name": ref.name, "version": ref.version, "rows": rows}
 
 
+def combined_rows(table, trees):
+    rows = {}
+    for tree in trees:
+        name = f"{tree['source']}/{tree['name']} v{tree['version']}"
+        for row in tree["rows"]:
+            code = row["code"]
+            if code in rows:
+                raise ValueError(f"{table}: code {code} appears in {rows[code]['tree']} and {name}.")
+            rows[code] = {**row, "tree": name, "tree_name": tree["name"], "tree_source": tree["source"]}
+    processed = {""}
+    for code in rows:
+        visited = set()
+        current = code
+        while current in rows and current not in processed:
+            if current in visited:
+                raise ValueError(f"{table}: a reference-tree cycle reaches code {current}.")
+            visited.add(current)
+            current = rows[current]["parent_code"]
+        processed.update(visited)
+    return list(rows.values())
+
+
 def tree_bytes(trees):
     return json.dumps(trees, sort_keys=True, separators=(",", ":")).encode()
 
@@ -59,9 +81,8 @@ def resolve(cfg, table, code, *, fallback=True):
 
 
 def coverage(cfg, table):
-    tree = cfg.reference_trees.get(table, {})
     return [
         {**row, "origin": result.origin, "from_code": result.code, "target": result.target}
-        for row in tree.get("rows", [])
+        for row in cfg.reference_rows.get(table, [])
         for result in [resolve(cfg, table, row["code"])]
     ]

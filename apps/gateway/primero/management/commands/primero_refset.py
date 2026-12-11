@@ -84,6 +84,7 @@ class Command(BaseCommand):
                     defaults={
                         "base_url": base,
                         "root": options["root"],
+                        "roots": [options["root"]],
                         "secret_env": options["secret_env"],
                         "refresh_minutes": options["refresh_minutes"],
                         "enabled": True,

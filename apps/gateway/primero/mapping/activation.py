@@ -227,7 +227,7 @@ def store_snapshot(cfg, yaml_bytes, csvs):
         "hash": cfg.hash,
         "version": cfg.version,
         "yaml": _b64(yaml_bytes),
-        "reference_trees": cfg.reference_trees,
+        "reference_trees": cfg.pinned_reference_trees,
         "csvs": {spec: _b64(raw) for spec, raw in csvs.items()},
         "sha256_yaml": hashlib.sha256(yaml_bytes).hexdigest(),
         "created_at": timezone.now().isoformat(),
@@ -249,7 +249,7 @@ def activate_prepared(cfg, yaml_bytes, csvs, *, by, approved_by=None, auto=False
         source, connector = route
         if cfg.connector == "rest" and connector != "rest":
             raise MappingConfigError(["A REST mapping requires a REST destination."])
-        if any(tree["source"] != source for tree in cfg.reference_trees.values()):
+        if any(tree["source"] != source for attached in cfg.reference_trees.values() for tree in attached):
             raise MappingConfigError(["Route mappings must use reference lists from their own source."])
     elif cfg.connector == "rest":
         raise MappingConfigError(["Select a REST route for this mapping."])

@@ -71,8 +71,10 @@ def start(user, route=None):
     else:
         cfg = activation.load_snapshot(pointer["hash"]) if pointer else activation.active_mapping()
         raw = yaml.safe_load(base64.b64decode(snapshot(cfg.hash)["yaml"]))
-    for table, tree in cfg.reference_trees.items():
-        raw["lookup_options"][table].update(source=tree["source"], version=tree["version"])
+    for table, attached in cfg.reference_trees.items():
+        option = raw["lookup_options"][table]
+        for spec, tree in zip(option.get("trees", [option]), attached, strict=True):
+            spec.update(source=tree["source"], version=tree["version"])
     if route and not pointer:
         raw["lookup_options"] = {}
     raw["version"] = suggested_version(raw["version"], route.pk if route else None)
@@ -180,23 +182,36 @@ def apply(pk, user, data, discovery=None):
     if action in ("tree", "row", "remove_row") and table not in cfg.lookups:
         refuse("Unknown value table.")
     if action == "tree":
-        ref_id = data.get("refset", "")
-        ref = (
-            ReferenceSet.objects.filter(pk=int(ref_id)).first()
-            if ref_id.isascii() and ref_id.isdecimal() and len(ref_id) < 19
-            else None
-        )
-        if ref is None or (draft.route_id and ref.source_id != draft.route.source_id):
-            refuse("Choose a reference version from the route source.")
-        content.setdefault("lookup_options", {})[table] = {
-            "reference_set": ref.name,
-            "source": ref.source.name,
-            "version": ref.version,
-            "inherit": data.get("inherit") == "yes",
-        }
+        selected = data.get("refsets")
+        if selected is None:
+            selected = [data["refset"]] if data.get("refset") else []
+        if (
+            not isinstance(selected, list)
+            or len(selected) > 10
+            or not all(str(item).isascii() and str(item).isdecimal() and len(str(item)) < 19 for item in selected)
+        ):
+            refuse("Choose no more than ten reference versions.")
+        ids = [int(item) for item in selected]
+        versions = ReferenceSet.objects.select_related("source").in_bulk(ids)
+        if len(versions) != len(ids) or any(
+            draft.route_id and ref.source_id != draft.route.source_id for ref in versions.values()
+        ):
+            refuse("Choose distinct reference versions from the route source.")
+        options = content.setdefault("lookup_options", {})
+        specs = [
+            {"reference_set": versions[pk].name, "source": versions[pk].source.name, "version": versions[pk].version}
+            for pk in ids
+        ]
+        inherited = data.get("inherit") in (True, "yes")
+        if not specs:
+            options.pop(table, None)
+        elif len(specs) == 1:
+            options[table] = {**specs[0], "inherit": inherited}
+        else:
+            options[table] = {"trees": specs, "inherit": inherited}
     elif action in ("row", "remove_row"):
         code = data.get("code", "")
-        codes = {r["code"] for r in cfg.reference_trees.get(table, {}).get("rows", [])} | cfg.lookups[table].keys()
+        codes = {r["code"] for r in cfg.reference_rows.get(table, [])} | cfg.lookups[table].keys()
         if code not in codes and code != "*":
             refuse("Choose a code from the tree.")
         if not isinstance(content["lookups"][table], dict):

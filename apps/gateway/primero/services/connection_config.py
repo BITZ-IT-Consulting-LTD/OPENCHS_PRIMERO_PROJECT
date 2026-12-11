@@ -22,12 +22,12 @@ from primero.enums import OperationStatus, OperationType
 from primero.models import ClientCredential, ConfigChange, Destination, Operation, ReferenceConnection, Referral, Route
 
 from .envelope import envelope_profile
-from .openchs_reference import reference_auth, validate_schedule
+from .openchs_reference import reference_auth, validate_roots
 from .reference_sets import ReferenceError
 
 CONFIG_TYPES = {"primero": PrimeroConfig, "rest": RestConfig}
 DEST_FIELDS = {"code", "name", "connector_type", "enabled", "environment", "connection"}
-REFERENCE_FIELDS = {"source", "name", "base_url", "root", "refresh_minutes", "enabled", "connection"}
+REFERENCE_FIELDS = {"source", "name", "base_url", "refresh_minutes", "enabled", "connection"}
 ROUTE_FIELDS = {"source", "code", "destination", "enabled", "operation_types", "data_sharing_reference"}
 
 
@@ -135,7 +135,7 @@ def route_values(data, *, lock=False):
 
 
 def reference_values(data, *, resolve=False):
-    optional = {"reference_format", "fetch_config"}
+    optional = {"reference_format", "fetch_config", "root", "roots"}
     if not isinstance(data, dict) or not REFERENCE_FIELDS <= data.keys() <= REFERENCE_FIELDS | optional:
         raise ValidationError("Supply source, name, HTTPS URL, root, refresh interval, enabled and connection.")
     if (
@@ -150,12 +150,15 @@ def reference_values(data, *, resolve=False):
         raise ValidationError("Choose an active source.")
     # A proposal that omits the format or fetch settings keeps the approved ones; it never resets them.
     current = ReferenceConnection.objects.filter(source=source, name=data["name"]).values(
-        "reference_format", "fetch_config"
-    ).first() or {"reference_format": "openchs", "fetch_config": {}}
+        "reference_format", "fetch_config", "root", "roots"
+    ).first() or {"reference_format": "openchs", "fetch_config": {}, "root": None, "roots": []}
     reference_format = data.get("reference_format", current["reference_format"])
     fetch_config = data.get("fetch_config", current["fetch_config"])
+    if "root" in data and "roots" in data:
+        raise ValidationError("Provide root or roots.")
+    roots = data.get("roots", [data["root"]] if "root" in data else current["roots"] or [current["root"]])
     try:
-        validate_schedule(data["root"], data["refresh_minutes"], reference_format, fetch_config)
+        validate_roots(roots, data["refresh_minutes"], reference_format, fetch_config)
         base, config = reference_auth(data["base_url"], data["connection"], resolve=resolve)
         if data["enabled"] and missing_env(config.auth_env_names()):
             raise ReferenceError("Set the referenced environment variables before enabling the connection.")
@@ -165,7 +168,8 @@ def reference_values(data, *, resolve=False):
         "source": source,
         "name": data["name"],
         "base_url": base,
-        "root": data["root"],
+        "root": roots[0],
+        "roots": roots,
         "enabled": data["enabled"],
         "refresh_minutes": data["refresh_minutes"],
         "secret_env": config.secret_env,
@@ -188,6 +192,7 @@ def _base(kind, data):
             .values(
                 "base_url",
                 "root",
+                "roots",
                 "refresh_minutes",
                 "enabled",
                 "secret_env",

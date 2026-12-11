@@ -82,8 +82,16 @@ class MappingConfig:
 
     lookup_options: dict = field(default_factory=dict)
     reference_trees: dict = field(default_factory=dict)
+    reference_rows: dict = field(default_factory=dict)
     parents: dict = field(default_factory=dict)
     connector: str = "primero"
+
+    @property
+    def pinned_reference_trees(self):
+        return {
+            table: attached if "trees" in self.lookup_options[table] else attached[0]
+            for table, attached in self.reference_trees.items()
+        }
 
     def required_targets(self, emergency: bool) -> set[str]:
         return set(self.profiles["emergency" if emergency else "standard"]["required"])
@@ -236,26 +244,42 @@ def build_mapping(
 
     options = data.get("lookup_options", {})
     trees = {}
+    rows = {}
     parents = {}
     for table, option in options.items():
         if table not in lookups:
             raise MappingConfigError([f"lookup_options/{table}: unknown table"])
-        if "reference_set" not in option:
+        if "reference_set" not in option and "trees" not in option:
             continue
-        from .hierarchy import load_tree, tree_bytes
+        from .hierarchy import combined_rows, load_tree, tree_bytes
 
+        specs = option.get("trees", [option])
         try:
-            tree = load_tree(option) if pinned_trees is None else pinned_trees[table]
+            if pinned_trees is None:
+                attached = [load_tree(spec) for spec in specs]
+            else:
+                pinned = pinned_trees[table]
+                attached = pinned if isinstance(pinned, list) else [pinned]
+                if len(attached) != len(specs):
+                    raise ValueError
         except (ValueError, KeyError) as exc:
             raise MappingConfigError([f"lookup_options/{table}: missing or ambiguous reference version"]) from exc
-        trees[table] = tree
+        try:
+            rows[table] = combined_rows(table, attached)
+        except ValueError as exc:
+            raise MappingConfigError([str(exc)]) from exc
+        trees[table] = attached
         if option.get("inherit"):
-            parents[table] = {r["code"]: r["parent_code"] for r in tree["rows"]}
+            parents[table] = {r["code"]: r["parent_code"] for r in rows[table]}
     if trees:
-        digest.update(b"\0reference-trees\0" + tree_bytes(trees))
+        hash_trees = {
+            table: attached if "trees" in options[table] else attached[0] for table, attached in trees.items()
+        }
+        digest.update(b"\0reference-trees\0" + tree_bytes(hash_trees))
     cfg = MappingConfig(
         lookup_options=options,
         reference_trees=trees,
+        reference_rows=rows,
         parents=parents,
         version=data["version"],
         hash=digest.hexdigest(),

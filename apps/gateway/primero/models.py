@@ -462,6 +462,7 @@ class ReferenceConnection(models.Model):
     name = models.SlugField(max_length=80)
     base_url = models.URLField(max_length=500)
     root = models.CharField(max_length=32)
+    roots = models.JSONField(default=list, blank=True)
     secret_env = models.CharField(max_length=128)
     auth_config = models.JSONField(default=dict, blank=True)
     reference_format = models.CharField(max_length=12, default="openchs")

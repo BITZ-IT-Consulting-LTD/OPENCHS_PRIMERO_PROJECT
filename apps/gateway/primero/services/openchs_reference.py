@@ -64,6 +64,19 @@ def validate_schedule(root, minutes, reference_format="openchs", fetch_config=No
         raise ReferenceError("Choose the OPENCHS numeric root or a configured JSON tree.")
 
 
+def validate_roots(roots, minutes, reference_format, fetch_config):
+    if (
+        not isinstance(roots, list)
+        or not 1 <= len(roots) <= 20
+        or not all(isinstance(root, str) for root in roots)
+        or len(set(roots)) != len(roots)
+        or (reference_format == "json_tree" and len(roots) != 1)
+    ):
+        raise ReferenceError("Choose distinct approved roots. JSON tree requires one root.")
+    for root in roots:
+        validate_schedule(root, minutes, reference_format, fetch_config)
+
+
 def configured_reference(connection):
     return reference_auth(connection.base_url, {"secret_env": connection.secret_env, **connection.auth_config})
 
@@ -81,11 +94,12 @@ def fetch_tree(source_id, root, *, configured=None):
 
 def _read_configured(connection, root, *, root_only=False):
     base, config = configured_reference(connection)
-    validate_schedule(root, connection.refresh_minutes, connection.reference_format, connection.fetch_config)
+    roots = connection.roots or [root]
+    validate_roots(roots, connection.refresh_minutes, connection.reference_format, connection.fetch_config)
     if missing_env(config.auth_env_names()):
         raise ReferenceError("Set the read-only reference credential.")
     json_tree = connection.fetch_config if connection.reference_format == "json_tree" else None
-    return _read_tree(base, root, config=config, root_only=root_only, json_tree=json_tree)
+    return _read_tree(base, root, config=config, root_only=root_only, json_tree=json_tree, roots=roots)
 
 
 def _legacy_connection(source_id):
@@ -111,9 +125,10 @@ def _legacy_connection(source_id):
 REFRESH_BUDGET_SECONDS = 300
 
 
-def _read_tree(base, root, *, token=None, config=None, root_only=False, json_tree=None):
-    pending = deque([root])
-    seen = {root}
+def _read_tree(base, root, *, token=None, config=None, root_only=False, json_tree=None, roots=None):
+    seed = set(roots or [root])
+    pending = deque(roots or [root])
+    seen = set(seed)
     rows = []
     total_bytes = 0
     deadline = time.monotonic() + REFRESH_BUDGET_SECONDS
@@ -144,15 +159,15 @@ def _read_tree(base, root, *, token=None, config=None, root_only=False, json_tre
                 if not isinstance(children, list):
                     raise ReferenceError("Invalid reference response.")
                 children = _remaining_children(read, base, parent, data, list(children))
-                if parent == root:
+                if parent in seed:
                     roots = [
                         x
                         for x in data.get("categories", []) or []
-                        if isinstance(x, list) and len(x) > 6 and str(x[0]) == root
+                        if isinstance(x, list) and len(x) > 6 and str(x[0]) == parent
                     ]
                     if len(roots) != 1:
                         raise ReferenceError("The service did not identify the requested root.")
-                    rows.append(dict(code=root, label=roots[0][5], parent_code=""))
+                    rows.append(dict(code=parent, label=roots[0][5], parent_code=""))
                 for child in children:
                     if not isinstance(child, list) or len(child) < 9:
                         raise ReferenceError("Invalid reference row.")
@@ -258,6 +273,7 @@ def refresh(connection):
                 source__revoked_at__isnull=True,
                 base_url=connection.base_url,
                 root=connection.root,
+                roots=connection.roots,
                 secret_env=connection.secret_env,
                 auth_config=connection.auth_config,
                 reference_format=connection.reference_format,
@@ -294,11 +310,14 @@ def _mapped_removed_codes(connection, available):
             mapping = activation.load_snapshot(digest)
         except MappingConfigError:
             continue
-        for table, tree in mapping.reference_trees.items():
-            if tree["source"] == connection.source.name and tree["name"] == connection.name:
+        for table, attached in mapping.reference_trees.items():
+            if any(tree["source"] == connection.source.name and tree["name"] == connection.name for tree in attached):
                 removed.update(
                     row["code"]
                     for row in coverage(mapping, table)
-                    if row["target"] is not None and row["code"] not in available
+                    if row["target"] is not None
+                    and row["code"] not in available
+                    and row["tree_source"] == connection.source.name
+                    and row["tree_name"] == connection.name
                 )
     return removed

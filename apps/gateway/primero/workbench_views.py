@@ -94,6 +94,8 @@ def detail(request, pk):
     if request.method == "POST":
         data = {**request.POST.dict()}
         data["table"] = table
+        if "refsets" in request.POST or data.get("tree_picker"):
+            data["refsets"] = request.POST.getlist("refsets")
         discovery = None
         if file := request.FILES.get("sample_file"):
             data["sample_file"] = file.read(settings.DATA_UPLOAD_MAX_MEMORY_SIZE + 1)
@@ -144,15 +146,12 @@ def detail(request, pk):
     codes = sorted((set(cfg.lookups.get(table, {})) | {r["code"] for r in rows}) - {"*"})
     if request.GET.get("unmapped"):
         rows = [r for r in rows if r["origin"] == "unmapped"]
-    tree = cfg.reference_trees.get(table, {})
+    attached = cfg.reference_trees.get(table, [])
     sets = ReferenceSet.objects.select_related("source")
     if draft.route_id:
         sets = sets.filter(source_id=draft.route.source_id)
-    attached_versions = set(
-        sets.filter(source__name=tree.get("source"), name=tree.get("name"), version=tree.get("version")).values_list(
-            "pk", flat=True
-        )
-    )
+    attachments = {(tree["source"], tree["name"], tree["version"]) for tree in attached}
+    attached_versions = {item.pk for item in sets if (item.source.name, item.name, item.version) in attachments}
     response = TemplateResponse(
         request,
         "admin/primero/workbench.html",

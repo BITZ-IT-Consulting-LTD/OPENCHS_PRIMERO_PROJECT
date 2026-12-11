@@ -306,6 +306,32 @@
           },
           "inherit": {
             "type": "boolean"
+          },
+          "trees": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10,
+            "items": {
+              "type": "object",
+              "required": [
+                "reference_set"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "reference_set": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "source": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
           }
         },
         "if": {
@@ -319,10 +345,49 @@
           ]
         },
         "then": {
-          "required": [
-            "reference_set"
+          "anyOf": [
+            {
+              "required": [
+                "reference_set"
+              ]
+            },
+            {
+              "required": [
+                "trees"
+              ]
+            }
           ]
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "trees"
+              ]
+            },
+            "then": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "reference_set"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "source"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "version"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ]
       }
     },
     "reporter_targets": {
