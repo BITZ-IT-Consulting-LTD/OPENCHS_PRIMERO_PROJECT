@@ -3,7 +3,12 @@
 import os
 from dataclasses import dataclass
 
-from primero.connectors.endpoint_policy import ENV_NAME, configure_session, endpoint_policy, validate_origin
+from primero.connectors.endpoint_policy import (
+    configure_session,
+    endpoint_policy,
+    validate_credential_bindings,
+    validate_origin,
+)
 
 from .client import PrimeroClient, build_authenticator
 from .client.http import HttpConfig, PrimeroHttp
@@ -25,12 +30,12 @@ class PrimeroConfig:
         endpoint_policy()
         if self.auth_mode not in ("basic", "session", "bearer"):
             raise ValueError("Use Basic, session or bearer authentication.")
-        if not ENV_NAME.fullmatch(self.secret_env) or (
-            self.auth_mode != "bearer" and not ENV_NAME.fullmatch(self.username_env)
-        ):
-            raise ValueError("Use credential environment variable names.")
-        if self.username_env and not ENV_NAME.fullmatch(self.username_env):
-            raise ValueError("Use an account environment variable name.")
+        if self.auth_mode == "bearer":
+            if self.username_env:
+                raise ValueError("Bearer authentication uses a token only.")
+            validate_credential_bindings(self.base_url, self.secret_env)
+        else:
+            validate_credential_bindings(self.base_url, self.username_env, self.secret_env)
         if self.ca_bundle and not os.path.isabs(self.ca_bundle):
             raise ValueError("Use an absolute CA bundle path.")
         if not (0 < self.connect_timeout <= 30 and 0 < self.read_timeout <= 120):
@@ -52,7 +57,8 @@ class PrimeroConfig:
 
         if self.missing_secrets():
             raise AuthError("destination_secret_missing")
-        base = validate_origin(self.base_url)
+        self.validate()
+        base = self.base_url
         http = PrimeroHttp(
             HttpConfig(
                 base_url=base,

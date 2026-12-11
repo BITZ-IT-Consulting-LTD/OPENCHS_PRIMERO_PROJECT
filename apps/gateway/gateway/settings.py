@@ -318,3 +318,18 @@ OPENCHS_REFERENCE = {
 # Exact host names. Non-public destinations also need an explicit approved network.
 GATEWAY_DESTINATION_ALLOWED_HOSTS = frozenset(v.lower() for v in env_list("GATEWAY_DESTINATION_ALLOWED_HOSTS"))
 GATEWAY_DESTINATION_ALLOWED_NETWORKS = env_list("GATEWAY_DESTINATION_ALLOWED_NETWORKS")
+
+
+def outbound_credential_bindings():
+    bindings = set()
+    for entry in env_list("GATEWAY_OUTBOUND_CREDENTIAL_BINDINGS"):
+        host, separator, name = entry.partition("=")
+        if not (host and separator and name and "=" not in name):
+            raise ImproperlyConfigured(
+                "Use comma-separated host=ENV_NAME entries in GATEWAY_OUTBOUND_CREDENTIAL_BINDINGS"
+            )
+        bindings.add((host.casefold(), name))
+    return frozenset(bindings)
+
+
+GATEWAY_OUTBOUND_CREDENTIAL_BINDINGS = outbound_credential_bindings()

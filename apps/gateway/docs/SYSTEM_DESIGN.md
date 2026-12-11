@@ -535,6 +535,8 @@ ReferenceSet stores an immutable vocabulary version per source and name, with it
 
 The workbench stores draft YAML and its active base hash in `primero_mappingdraft`. A revision check prevents one edit from overwriting another. Checks are recorded against the exact mapping hash. `primero_valuerowreview` holds row confirmations and pending suggestions, and `primero_samplepayload` holds the encrypted sample for each operation type on a draft. Samples are bound to the draft and operation type.
 
+`Destination` stores the connector type, environment and connection settings. `Route` records the source, destination, code, approved operation types and data-sharing reference. `ConfigChange` stores the proposal, its base fingerprint and approval metadata. `ReferenceConnection` stores the source, vocabulary name, HTTPS root, environment variable name, schedule and most recently observed immutable version. The status and progress triggers record the destination on both the event and callback outbox row.
+
 The destination and route ledger links each referral and operation to its delivery destination. Existing rows, their service codes, and outage records are backfilled to `primero-lesotho`. The default source uses the existing Primero mapping. Opted-in sources select an approved route by `referral.route_code` or `referral.service_code`. Both codes must agree when supplied together. Explicit routes scope referral, operation and consent idempotency to the source and route. The legacy uniqueness scope stays at zero. Referrals and operations retain their selected destination and route for subsequent updates.
 
 ### 5.3 Data lifecycle and retention
@@ -905,7 +907,7 @@ The worker uses the connector registry in `primero/connectors/`. A connector own
 
 REST sends a mapped `body` with a deterministic record ID on create and a stable operation idempotency header. An uncertain write runs the configured record lookup before any resend. A found update is delivered only when read-back confirms its fields. A missing lookup or an ambiguous update is held for an operator. The status poller and legacy repair commands remain scoped to Lesotho.
 
-The worker filters claims, circuits, outages and recovery drains by destination. Configured destinations require an approved route for the source and operation type. Django admin connection proposals validate the HTTPS host, DNS address policy, timeouts and credential environment-variable names. Production approval requires a second person. Credentials are read from the environment at use time. HTTPS certificate checks remain enabled, redirected requests are refused and the transport connects only to a checked DNS address.
+The worker filters claims, circuits, outages and recovery drains by destination. Configured destinations require an approved route for the source and operation type. Django admin connection proposals validate the HTTPS host, DNS address policy, timeouts and credential names. Production approval requires a second person. Each configured credential name must be bound to the host that receives it. REST OAuth account credentials are bound to the token endpoint host. HTTPS transports use TLS 1.2 or newer, verify certificates, refuse redirects and connect to a checked DNS address. Authenticated configured destinations without the required bindings are unavailable until the deployment operator sets them.
 
 ### 8.1 API layer (`api/`)
 
@@ -976,11 +978,13 @@ For updates it holds `{"patch": {"data": {...}}}`, or the referral part for re-r
 - **Open Ministry decision:** whether a recorded age is exact or estimated. The gateway does not send an `estimated` value (a constant `true` would invent one).
 - `manage.py primero_mapping check|activate|rollback|history|worksheet|show` validates the file, manages the active snapshot, exports a table (optionally with every OPENCHS code not yet listed as a blank row) and prints it. It outputs codes, labels and counts only.
 
+A configured route has its own `mapping_active` and `mapping_history` entries keyed by route ID. Snapshots are immutable and shared by content hash. The workbench locks promotion to the route's base hash and records the editor and approver. Accepted operations keep the stored hash when a route activates or rolls back. A bad default mapping pauses the legacy queue while configured routes can still deliver from pinned snapshots.
+
 An optional `lookup_options` entry binds a table to a named source reference set. The `source` name disambiguates identical set names and `version` can pin a particular import. Activation embeds the tree in the immutable snapshot and hashes it with the mapping. Refreshing a source list cannot change an active mapping or a rollback.
 
 ### 8.4 Mapping engine (`mapping/engine.py`)
 
-For a table configured with `inherit: true`, the most specific provided code resolves against its own row, then the nearest mapped ancestor. An explicit approved `*` supplies a fallback. An unapproved row blocks resolution. Coverage reports the origin for every source code. Tables without lookup options retain their previous rule semantics and snapshot hashes.
+For a table configured with `inherit: true`, the most specific provided code resolves against its own row, then the nearest mapped ancestor. An explicit approved `*` supplies a fallback. An unapproved row blocks resolution. Coverage reports the origin for every source code. Tables without lookup options retain their previous rule semantics and snapshot hashes. Scheduled refresh compares the source's newly fetched vocabulary with covered codes in active mappings. It opens a `reference_drift` alert when a covered code is missing and resolves the alert when the coverage discrepancy clears. Reference versions on active mappings change through reviewed activation. For REST, the engine produces a flat mapped `body` and applies the mapping's safety lists. The connector adds its configured remote ID and validates it against the same lists.
 
 #### 8.4.1 Rule model
 
@@ -1711,7 +1715,9 @@ Settings are read once into a frozen `PrimeroSettings` dataclass (`primero/setti
 
 To edit a mapping, create a draft from the active snapshot, read destination options, attach synthetic envelopes, and save the field and value rules. Preview both create and update, review the diff, and submit. A staff approver reviews and activates the draft or returns it with feedback. Export downloads the active YAML. Legacy CSV references resolve against the draft's base snapshot, so they need the corresponding CSV files if used outside the workbench.
 
-The destination host list is `GATEWAY_DESTINATION_ALLOWED_HOSTS`. A private address requires an explicitly approved network in `GATEWAY_DESTINATION_ALLOWED_NETWORKS`. Staff with the connection role can submit a change in Django admin. A separate approver can activate it in production. An approved route records the data-sharing reference and the permitted operation types. A connection change that would redirect still-undelivered operations is refused.
+See the [gateway integrations runbook](GATEWAY_INTEGRATIONS_RUNBOOK.md) for deployment, staging acceptance and rollback.
+
+The destination host list is `GATEWAY_DESTINATION_ALLOWED_HOSTS`. `GATEWAY_OUTBOUND_CREDENTIAL_BINDINGS` lists comma-separated `host=ENV_NAME` pairs for authenticated configured destinations and scheduled source reference imports. It defaults to empty. Provision bindings for existing configured connections before upgrade. Secrets remain in their process environment, with only the variable names in proposals and connection rows. A private address requires an explicitly approved network in `GATEWAY_DESTINATION_ALLOWED_NETWORKS`. Staff with the connection role can submit a change in Django admin. A separate approver can activate it in production. An approved route records the data-sharing reference and the permitted operation types. Changes to connection settings wait for undelivered operations to settle. An existing destination with referrals keeps its connector type and base URL. A new endpoint uses a new destination and route.
 
 To configure a connection, set the approved hostname and credential variables on the host. In Django admin, open Connection proposals and add a destination proposal with its code, name, connector type, environment, enabled flag and connection settings. For REST supply `base_url` and `create_path` and, when available, `reconcile_path` and `update_path`. For Primero supply `base_url`, auth mode and the credential variable names. Approve the proposal, then propose the source, route code, destination, permitted operation types and data-sharing reference. The approval screen records who authorised each change. Create a new routed source with `primero_client_key create NAME --source-routing --display-name "Display name"`. Keep the existing credential for default Primero traffic. Activate a mapping in the Mapping workbench by choosing the route before creating a draft. The equivalent CLI uses `primero_mapping activate --route ID --file PATH`, with `history --route ID` and `rollback --route ID` for inspection and recovery. Each route has its own active pointer and approval history. Accepted operations retain their mapping snapshot, including across worker retries. Explicit-route status feeds and callbacks carry the `destination` code and legacy responses keep their original shape. Use the mock fixtures for delivery and reconciliation verification.
 
@@ -2114,7 +2120,7 @@ Test helpers (`mock_primero.store`): `requests_made()` (every call, to assert th
 
 ### 17.4 Lesotho verification script
 
-These are confirmed and recorded as Level 3 evidence:
+Record these checks as Level 3 evidence after the authorised staging run. Automated mock evidence is recorded separately:
 - login and renewal with the integration account;
 - create with a client UUID (status code, body or no body);
 - repeat create → 409;

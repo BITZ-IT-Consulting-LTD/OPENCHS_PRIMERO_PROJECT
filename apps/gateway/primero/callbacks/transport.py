@@ -15,6 +15,7 @@ The callback URL is configured by an operator, but it is still treated as untrus
 
 import ipaddress
 import socket
+import ssl
 import time
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -143,7 +144,11 @@ class _PinnedAdapter(HTTPAdapter):
         https_pool = type(
             "HTTPSPool", (HTTPSConnectionPool,), {"ConnectionCls": _pinned(HTTPSConnection, self._policy)}
         )
-        self.poolmanager = PoolManager(num_pools=connections, maxsize=maxsize, block=block)
+        context = ssl.create_default_context()
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.poolmanager = PoolManager(
+            num_pools=connections, maxsize=maxsize, block=block, ssl_context=context, **kwargs
+        )
         self.poolmanager.pool_classes_by_scheme = {"http": http_pool, "https": https_pool}
 
 

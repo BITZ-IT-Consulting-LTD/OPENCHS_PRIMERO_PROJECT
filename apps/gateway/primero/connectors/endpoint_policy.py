@@ -37,6 +37,13 @@ def validate_origin(url, *, resolve=False):
     return url.rstrip("/")
 
 
+def validate_credential_bindings(url, *names):
+    host = urlsplit(url).hostname
+    bindings = settings.GATEWAY_OUTBOUND_CREDENTIAL_BINDINGS
+    if any(not ENV_NAME.fullmatch(name) or (host, name) not in bindings for name in names):
+        raise ValueError("Use credential environment names assigned to this host.")
+
+
 def configure_session(session):
     session.trust_env = False
     session.mount("https://", _PinnedAdapter(endpoint_policy()))

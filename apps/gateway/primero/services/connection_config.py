@@ -16,7 +16,7 @@ from primero.connectors.primero.config import PrimeroConfig
 from primero.connectors.rest import RestConfig
 from primero.destinations import LEGACY_DESTINATION, destination_key
 from primero.enums import OperationStatus, OperationType
-from primero.models import ClientCredential, ConfigChange, Destination, Operation, Route
+from primero.models import ClientCredential, ConfigChange, Destination, Operation, Referral, Route
 
 CONFIG_TYPES = {"primero": PrimeroConfig, "rest": RestConfig}
 DEST_FIELDS = {"code", "name", "connector_type", "enabled", "environment", "connection"}
@@ -163,6 +163,15 @@ def approve(change_id, user):
         clean = destination_values(data, resolve=True)
         # Lock the destination before checking the queue. Claims take the same lock.
         existing = Destination.objects.select_for_update().filter(pk=clean["code"]).first()
+        if (
+            existing
+            and (
+                existing.connector_type != clean["connector_type"]
+                or existing.connection.get("base_url", "").rstrip("/") != clean["connection"]["base_url"].rstrip("/")
+            )
+            and Referral.objects.filter(destination=existing).exists()
+        ):
+            raise ValidationError("Use a new destination code when changing the endpoint of an existing referral.")
         if (
             existing
             and existing.connection != clean["connection"]

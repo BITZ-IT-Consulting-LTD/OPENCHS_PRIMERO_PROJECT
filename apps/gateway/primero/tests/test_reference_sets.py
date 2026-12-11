@@ -89,6 +89,7 @@ def test_scheduled_refresh_is_source_scoped_and_never_replaces_the_mapping(setti
     from primero.services.reference_sets import save_version
 
     settings.GATEWAY_DESTINATION_ALLOWED_HOSTS = frozenset({"reference.test"})
+    settings.GATEWAY_OUTBOUND_CREDENTIAL_BINDINGS = frozenset({("reference.test", "SYNTHETIC_REFERENCE_TOKEN")})
     monkeypatch.setattr("primero.connectors.endpoint_policy.resolve_checked", lambda *_: ["192.0.2.1"])
     source = ClientCredential.objects.create(name="reference-source", key_prefix="source-a", key_hash="synthetic")
     other = ClientCredential.objects.create(name="other-source", key_prefix="source-b", key_hash="synthetic")

@@ -113,6 +113,7 @@ def test_unsafe_destination_proposal_refused(settings, policy, admin_user, url):
 
 @pytest.mark.django_db
 def test_missing_env_secret_refused_even_with_valid_host(settings, policy, admin_user, monkeypatch):
+    settings.GATEWAY_OUTBOUND_CREDENTIAL_BINDINGS = frozenset({("destination.test", "REST_TEST_TOKEN_MISSING")})
     monkeypatch.delenv("REST_TEST_TOKEN_MISSING", raising=False)
     data = proposal(settings)
     data["connection"].update(auth_mode="bearer", secret_env="REST_TEST_TOKEN_MISSING")

@@ -4,6 +4,10 @@ The D3 outbound gateway (contract item 70). It receives authorised referral oper
 
 The design is in [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md). It is the reference for every issue in Epic D3 (#60).
 
+## Gateway integrations runbook
+
+See [Gateway integrations runbook](docs/GATEWAY_INTEGRATIONS_RUNBOOK.md) for onboarding sources and destinations, assigning admin roles, and verifying and rolling back routes in staging.
+
 ## Run it locally
 
 Requirements: Docker with Compose v2.

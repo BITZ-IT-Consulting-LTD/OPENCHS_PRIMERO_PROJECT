@@ -16,7 +16,13 @@ from primero.notify import sign
 
 from . import errors
 from .base import NeedsAction, Progress
-from .endpoint_policy import ENV_NAME, checked_path, configure_session, endpoint_policy, validate_origin
+from .endpoint_policy import (
+    checked_path,
+    configure_session,
+    endpoint_policy,
+    validate_credential_bindings,
+    validate_origin,
+)
 
 MAX_RESPONSE = 262_144
 STEP = Step.SEND
@@ -60,8 +66,6 @@ class RestConfig:
     def validate(self, *, resolve=False):
         validate_origin(self.base_url, resolve=resolve)
         endpoint_policy()
-        if any(name and not ENV_NAME.fullmatch(name) for name in (self.username_env, self.secret_env)):
-            raise ValueError("Use environment variable names for credentials.")
         if self.token_url and self.auth_mode != "oauth":
             raise ValueError("Token URL is only used by OAuth.")
         for path in (self.create_path, self.update_path, self.reconcile_path, self.health_path):
@@ -79,12 +83,17 @@ class RestConfig:
             raise ValueError("Invalid REST write method.")
         if self.auth_mode not in ("none", "bearer", "basic", "oauth", "hmac"):
             raise ValueError("Invalid REST authentication mode.")
-        if self.auth_mode != "none" and not ENV_NAME.fullmatch(self.secret_env):
-            raise ValueError("Set the secret environment variable name.")
-        if self.auth_mode in ("basic", "oauth") and not ENV_NAME.fullmatch(self.username_env):
-            raise ValueError("Set the account environment variable name.")
         if self.auth_mode == "oauth":
             validate_origin(self.token_url, resolve=resolve)
+            validate_credential_bindings(self.token_url, self.username_env, self.secret_env)
+        elif self.auth_mode == "basic":
+            validate_credential_bindings(self.base_url, self.username_env, self.secret_env)
+        elif self.auth_mode != "none":
+            validate_credential_bindings(self.base_url, self.secret_env)
+        if (self.auth_mode == "none" and self.secret_env) or (
+            self.auth_mode not in ("basic", "oauth") and self.username_env
+        ):
+            raise ValueError("Remove credential fields unused by this authentication mode.")
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", self.id_field) or not DOTTED_FIELD.fullmatch(
             self.response_id_path
         ):

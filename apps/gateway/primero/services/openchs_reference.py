@@ -13,7 +13,12 @@ from django.db.models import Q
 
 from primero.alerts import raise_alert, resolve_alert
 from primero.callbacks.transport import UnsafeTarget
-from primero.connectors.endpoint_policy import ENV_NAME, configure_session, validate_origin
+from primero.connectors.endpoint_policy import (
+    ENV_NAME,
+    configure_session,
+    validate_credential_bindings,
+    validate_origin,
+)
 from primero.mapping import activation
 from primero.mapping.config import MappingConfigError
 from primero.mapping.hierarchy import coverage
@@ -28,9 +33,13 @@ def reference_settings(base, root, secret_env, minutes):
             "Provide a numeric root, an environment variable name and an interval of 60 to 10080 minutes."
         )
     try:
-        return validate_origin(base, resolve=True)
-    except UnsafeTarget:
-        raise ReferenceError("The reference connection requires an allowed HTTPS endpoint.") from None
+        base = validate_origin(base, resolve=True)
+        validate_credential_bindings(base, secret_env)
+        return base
+    except (UnsafeTarget, ValueError):
+        raise ReferenceError(
+            "Configure an allowed HTTPS endpoint and bind its read-only credential to that host."
+        ) from None
 
 
 def fetch_tree(source_id, root, *, configured=None):
@@ -46,8 +55,11 @@ def _connection(source_id, configured):
             raise ReferenceError("Choose the source's reference connection.")
         try:
             base = validate_origin(configured.base_url)
-        except UnsafeTarget:
-            raise ReferenceError("The reference connection requires an allowed HTTPS endpoint.") from None
+            validate_credential_bindings(base, configured.secret_env)
+        except (UnsafeTarget, ValueError):
+            raise ReferenceError(
+                "Configure an allowed HTTPS endpoint and bind its read-only credential to that host."
+            ) from None
         token = os.environ.get(configured.secret_env)
         if not token:
             raise ReferenceError("Set the read-only reference credential.")

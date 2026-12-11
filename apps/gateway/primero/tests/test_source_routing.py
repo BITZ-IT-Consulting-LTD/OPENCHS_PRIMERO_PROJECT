@@ -66,7 +66,8 @@ def test_two_sources_route_and_deliver_using_the_accepted_snapshots(settings, mo
     config = proposal(settings)
     config["connection"]["update_path"] = "/records/{remote_id}"
     destination = Destination.objects.create(**config)
-    alpha = add_route(a, "alpha", destination)
+    secondary = Destination.objects.create(**{**config, "code": "rest-secondary", "name": "Synthetic secondary"})
+    alpha = add_route(a, "alpha", secondary)
     shared_a = add_route(a, "shared", destination)
     shared_b = add_route(b, "shared", destination)
     Route.objects.filter(pk__in=[alpha.pk, shared_a.pk]).update(
@@ -100,11 +101,14 @@ def test_two_sources_route_and_deliver_using_the_accepted_snapshots(settings, mo
     activation.activate(new, by="synthetic", route_id=alpha.pk)
     assert activation.active_pointer() is None
     monkeypatch.setitem(settings.PRIMERO, "MAPPING_FILE", str(tmp_path / "missing-default.yaml"))
-    transport = MockRest()
-    transport.timeout_once = False
+    transports = {target.pk: MockRest() for target in (destination, secondary)}
+    for transport in transports.values():
+        transport.timeout_once = False
 
     def mock_connector(kind="primero", **options):
-        return connector_for(kind, session=transport, **options) if kind == "rest" else connector_for(kind, **options)
+        if kind == "rest":
+            return connector_for(kind, session=transports[options["route_key"]], **options)
+        return connector_for(kind, **options)
 
     monkeypatch.setattr("primero.worker.loop.connector_for", mock_connector)
     assert Worker().tick() == 3
@@ -112,17 +116,21 @@ def test_two_sources_route_and_deliver_using_the_accepted_snapshots(settings, mo
     assert by_ref[0].mapping_version == "mock-route-old"
     assert by_ref[1].mapping_version == "mock-route-new"
     for op, text in zip(by_ref, ("Old route notes", "New route notes", "New route notes"), strict=False):
-        record = transport.records[str(op.referral.primero_case_uuid)]
+        record = transports[op.destination_id].records[str(op.referral.primero_case_uuid)]
         assert text in json.dumps(record["notes_section"])
+    assert [len(transports[target.pk].writes) for target in (destination, secondary)] == [2, 1]
 
     assert api_b.get(f"{BASE}/operations/{by_ref[0].pk}").status_code == 404
     page_a = api_a.get(f"{BASE}/operations").json()["data"]
     assert {event["operation_id"] for event in page_a} == {str(op.pk) for op in by_ref[:2]}
-    assert {event["destination"] for event in page_a} == {destination.pk}
-    assert not StatusEvent.objects.exclude(destination=destination).exists()
+    expected_destinations = {str(op.pk): op.destination_id for op in by_ref[:2]}
+    assert all(event["destination"] == expected_destinations[event["operation_id"]] for event in page_a)
+    assert {(event.operation_id, event.destination_id) for event in StatusEvent.objects.all()} == {
+        (op.pk, op.destination_id) for op in by_ref
+    }
     outbox = CallbackOutbox.objects.order_by("pk").first()
-    assert outbox.destination_id == destination.pk
-    assert json.loads(_ensure_body(outbox))["data"]["destination"] == destination.pk
+    assert outbox.destination_id == secondary.pk
+    assert json.loads(_ensure_body(outbox))["data"]["destination"] == secondary.pk
 
     update = {
         "update": {"type": "supplementary_information", "initiated_by": "synthetic"},
