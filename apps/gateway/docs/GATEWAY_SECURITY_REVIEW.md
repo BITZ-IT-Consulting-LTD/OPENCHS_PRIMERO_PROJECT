@@ -13,6 +13,7 @@ Reviewed on 11 December 2026 against the Phase 4 gateway. The review covers Djan
 ## Existing controls checked
 
 - Connection proposals separate submission from approval. The production policy requires a second user. The admin ignores an approval action from a proposer without approval permission and refuses a POST missing a CSRF token.
+- REST schema files are bounded at 128 KiB. Discovery is offline, and request-schema references must stay within the uploaded document and be acyclic. The approval record retains field metadata only. Mapping approval refuses dry runs checked against an older schema.
 - Mapping edits require the editor and change permission. Approvers can review and publish without edit access. Workbench uploads preserve the base mapping's protected and never-send fields. Synthetic samples are encrypted and expire.
 - Destination and OAuth URLs must use approved HTTPS hosts. The transport checks all resolved addresses and uses a checked address for the connection. Local, private and other non-public addresses require explicit approved networks. The connector sends with redirects disabled and certificate verification enabled.
 - API status and referral lookups enforce source ownership. Configured routes require a data-sharing reference, an approver, an enabled destination and an allowed operation type.

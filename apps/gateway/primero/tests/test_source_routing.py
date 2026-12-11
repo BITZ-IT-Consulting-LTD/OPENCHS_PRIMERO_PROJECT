@@ -199,3 +199,54 @@ def test_route_workbench_approves_and_rolls_back_only_its_route(settings, tmp_pa
     assert activation.active_pointer(route.pk)["hash"] == old["hash"]
     assert activation.active_pointer(other.pk) is None
     assert activation.active_pointer()["hash"] == base["hash"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_two_sources_share_a_configured_primero_and_keep_separate_mappings(
+    settings, monkeypatch, tmp_path, make_client
+):
+    from primero.connectors.primero.config import PrimeroConfig
+    from primero.mock_primero import store
+
+    settings.GATEWAY_DESTINATION_ALLOWED_HOSTS = frozenset({"destination.test"})
+    settings.GATEWAY_OUTBOUND_CREDENTIAL_BINDINGS = frozenset({("destination.test", "SYNTHETIC_PRIMERO_TOKEN")})
+    monkeypatch.setenv("SYNTHETIC_PRIMERO_TOKEN", "synthetic-token")
+    destination = Destination.objects.create(
+        code="synthetic-primero",
+        name="Synthetic Primero",
+        connector_type="primero",
+        enabled=True,
+        environment=settings.PRIMERO["ENVIRONMENT"],
+        connection={
+            "base_url": "https://destination.test",
+            "auth_mode": "bearer",
+            "secret_env": "SYNTHETIC_PRIMERO_TOKEN",
+        },
+    )
+    service = "health_medical_service"
+    expected = {}
+    for name in ("source-a", "source-b"):
+        source, api = add_source(name)
+        route = add_route(source, service, destination)
+        activation.activate(
+            mapping_file(settings, tmp_path, name, f"Report for {name}"), by="synthetic", route_id=route.pk
+        )
+        response = submit(api, service)
+        assert response.status_code == 202, response.json()
+        expected[response.json()["operation_id"]] = name
+
+    # Both destination routes use the same loopback Primero mock.
+    monkeypatch.setattr(PrimeroConfig, "make_client", lambda _: make_client())
+    assert Worker().tick() == 2
+    remote_ids = set()
+    for op in Operation.objects.select_related("referral"):
+        assert op.status == "delivered"
+        assert op.destination_id == destination.pk
+        name = expected[str(op.pk)]
+        assert op.mapping_version == name
+        remote = str(op.referral.primero_case_uuid)
+        remote_ids.add(remote)
+        case = store.get_case(remote)
+        assert f"Report for {name}" in json.dumps(case["data"]["notes_section"])
+        assert len(case["referrals"]) == 1
+    assert len(remote_ids) == 2

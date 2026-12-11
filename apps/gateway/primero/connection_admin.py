@@ -4,11 +4,28 @@ from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import ValidationError
 
+from .connectors.rest_schema import MAX_DOCUMENT_BYTES, SchemaError, extract_document
 from .models import ConfigChange, Destination, Route
 from .services import connection_config
 
 
 class ConnectionProposalForm(forms.ModelForm):
+    schema_file = forms.FileField(
+        required=False,
+        label="REST schema file",
+        help_text="Optional JSON or YAML contract for a REST destination. Use synthetic data for a sample body.",
+    )
+    schema_format = forms.ChoiceField(
+        required=False,
+        label="REST schema format",
+        choices=(
+            ("", "Choose a format"),
+            ("jsonschema", "JSON Schema"),
+            ("openapi", "OpenAPI 3"),
+            ("sample", "Synthetic JSON sample body"),
+        ),
+    )
+
     class Meta:
         model = ConfigChange
         fields = ("kind", "proposed")
@@ -20,7 +37,24 @@ class ConnectionProposalForm(forms.ModelForm):
     def clean(self):
         data = super().clean()
         if "kind" in data and "proposed" in data:
-            change = ConfigChange(kind=data["kind"], proposed=data["proposed"])
+            proposal = data["proposed"]
+            if upload := data.get("schema_file"):
+                if (
+                    data["kind"] != ConfigChange.Kind.DESTINATION
+                    or not isinstance(proposal, dict)
+                    or proposal.get("connector_type") != "rest"
+                    or not isinstance(proposal.get("connection"), dict)
+                ):
+                    raise ValidationError("Attach a schema to a REST destination proposal.")
+                connection = proposal["connection"]
+                try:
+                    connection["request_schema"] = extract_document(
+                        upload.read(MAX_DOCUMENT_BYTES + 1), data.get("schema_format"), connection
+                    )
+                except SchemaError as exc:
+                    self.add_error("schema_file", str(exc))
+                    return data
+            change = ConfigChange(kind=data["kind"], proposed=proposal)
             connection_config.prepare(change)
             self.base_hash = change.base_hash
         return data

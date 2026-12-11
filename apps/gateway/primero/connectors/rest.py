@@ -5,7 +5,7 @@ import os
 import re
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import requests
 
@@ -23,6 +23,7 @@ from .endpoint_policy import (
     validate_credential_bindings,
     validate_origin,
 )
+from .rest_schema import RestSchema, validate_contract
 
 MAX_RESPONSE = 262_144
 STEP = Step.SEND
@@ -62,10 +63,15 @@ class RestConfig:
     ca_bundle: str = ""
     success_codes: tuple = (200, 201, 204)
     conflict_codes: tuple = (409,)
+    request_schema: dict = field(default_factory=dict)
 
     def validate(self, *, resolve=False):
         validate_origin(self.base_url, resolve=resolve)
         endpoint_policy()
+        if self.request_schema != {}:
+            validate_contract(self.request_schema)
+            if "update" in self.request_schema and not self.update_path:
+                raise ValueError("Configure the update path before attaching an update schema.")
         if self.token_url and self.auth_mode != "oauth":
             raise ValueError("Token URL is only used by OAuth.")
         for path in (self.create_path, self.update_path, self.reconcile_path, self.health_path):
@@ -116,15 +122,6 @@ class RestConfig:
         if self.auth_mode in ("basic", "oauth") and not os.environ.get(self.username_env):
             names.append(self.username_env)
         return names
-
-
-class RestSchema:
-    """Discovery for the REST connector has no remote metadata requests."""
-
-    fields = {}
-
-    def options(self, name):
-        return None
 
 
 class RestConnector:
@@ -227,7 +224,7 @@ class RestConnector:
         return self._request("GET", self.config.reconcile_path.replace("{remote_id}", str(remote)))
 
     def discover(self, module_id):
-        return RestSchema(), None
+        return RestSchema(self.config.request_schema, self.config.id_field), None
 
     def check_drift(self, mapping):
         from primero.mapping.drift import DriftReport

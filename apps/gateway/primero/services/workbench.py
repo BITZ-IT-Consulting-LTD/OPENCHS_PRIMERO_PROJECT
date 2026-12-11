@@ -11,14 +11,15 @@ from django.db import transaction
 from django.utils import timezone
 
 from primero.audit.writer import record
+from primero.connectors.rest_schema import RestSchema
 from primero.enums import OperationType
 from primero.mapping import activation
 from primero.mapping.config import MappingConfigError, build_mapping
-from primero.mapping.engine import build_create, build_update
+from primero.mapping.engine import Issue, build_create, build_update
 from primero.mapping.hierarchy import coverage
-from primero.models import GatewayState, MappingDraft, ReferenceSet
+from primero.models import Destination, GatewayState, MappingDraft, ReferenceSet
 
-from .workbench_fields import current_rules, edit_rule, field_suggestions, score
+from .workbench_fields import current_rules, discover_fields, edit_rule, field_suggestions, score
 from .workbench_samples import parse_sample, read_sample, sample_paths, save_sample
 
 
@@ -74,7 +75,16 @@ def destination_options(cfg, schema):
     return result
 
 
-def dry_run(cfg, kind, sample, *, route=None):
+def rest_schema(route):
+    if route is None or route.destination.connector_type != "rest":
+        return None
+    config = route.destination.connection
+    if contract := config.get("request_schema"):
+        return RestSchema(contract, config.get("id_field", "id"))
+    return None
+
+
+def dry_run(cfg, kind, sample, *, route=None, schema=None):
     if kind not in ("create", "update"):
         refuse("Choose create or update.")
     if not sample:
@@ -82,9 +92,16 @@ def dry_run(cfg, kind, sample, *, route=None):
         sample = (Path(settings.BASE_DIR) / "docs/examples" / file).read_text(encoding="utf-8")
     _, payload = parse_sample(sample.encode("utf-8"), kind, source_routing=route is not None)
     rest = route is not None and route.destination.connector_type == "rest"
-    if kind == "create":
-        return build_create(payload, cfg, "SYNTHETIC-PREVIEW", trace=True, rest=rest)
-    return build_update(payload, cfg, trace=True, rest=rest)
+    result = (
+        build_create(payload, cfg, "SYNTHETIC-PREVIEW", trace=True, rest=rest)
+        if kind == "create"
+        else build_update(payload, cfg, trace=True, rest=rest)
+    )
+    if schema is not None and "body" in result.payload_bundle:
+        result.issues.extend(
+            Issue(f"destination.{name}", code) for name, code in schema.issues(kind, result.payload_bundle["body"])
+        )
+    return result
 
 
 @transaction.atomic
@@ -109,7 +126,12 @@ def apply(pk, user, data, discovery=None):
         refuse("Only the draft editor may edit or submit it.")
     if draft.state != ("submitted" if approval else "draft"):
         refuse("This action is unavailable in the current state.")
+    if action == "approve" and draft.route_id:
+        # Serialise review with a concurrent change to the approved connection/schema.
+        draft.route.destination = Destination.objects.select_for_update().get(pk=draft.route.destination_id)
     cfg, raw, csvs = prepared(draft)
+    schema = rest_schema(draft.route)
+    check_stamp = schema.stamp(cfg.hash) if schema else cfg.hash
     content = yaml.safe_load(raw)
     table = data.get("table", "")
     result = None
@@ -167,7 +189,13 @@ def apply(pk, user, data, discovery=None):
                 "ministry_ref": reference,
             }
             confirm_row(draft, user, table, code, target)
-    elif action == "discover" and discovery is not None:
+    elif action == "discover":
+        if draft.route_id and draft.route.destination.connector_type == "rest":
+            if schema is None:
+                refuse("Attach and approve a schema for this REST destination in Connection proposals.")
+            discovery = destination_options(cfg, schema), discover_fields(cfg, schema)
+        if discovery is None:
+            refuse("Read the destination schema from the workbench.")
         draft.options, draft.destination_fields = discovery
     elif action == "sample":
         if not data.get("synthetic"):
@@ -196,21 +224,24 @@ def apply(pk, user, data, discovery=None):
             if not saved:
                 refuse("Upload a synthetic sample of this operation first.")
             sample = json.dumps(read_sample(saved))
-        result = dry_run(cfg, kind, sample, route=draft.route)
+        result = dry_run(cfg, kind, sample, route=draft.route, schema=schema)
         if result.ok:
-            draft.checked[kind] = cfg.hash
+            draft.checked[kind] = check_stamp
         else:
             draft.checked.pop(kind, None)
     elif action == "submit":
         if draft.reviews.filter(confirmed_at=None).exists():
             refuse("Confirm or dismiss every suggestion before submitting.")
-        if any(draft.checked.get(k) != cfg.hash for k in required_runs):
+        if any(draft.checked.get(k) != check_stamp for k in required_runs):
             if not draft.route_id:
                 refuse("Pass create and update dry runs on the current draft first.")
             refuse("Pass dry runs for all enabled operation types on the current draft first.")
         mapped = current_rules(cfg).keys() | set(cfg.consent.values())
+        # REST required fields were checked on the body for each operation.
         missing = sorted(
-            target for target, field in draft.destination_fields.items() if field["required"] and target not in mapped
+            target
+            for target, field in draft.destination_fields.items()
+            if schema is None and field["required"] and target not in mapped
         )
         if missing:
             refuse("Map the required destination fields before submitting: " + ", ".join(missing))
@@ -219,8 +250,8 @@ def apply(pk, user, data, discovery=None):
                 refuse("Resolve uncovered source codes before submission.")
         draft.state = "submitted"
     elif action == "approve":
-        if any(draft.checked.get(k) != cfg.hash for k in required_runs):
-            refuse("The mapping changed since it was checked. Return it to the editor.")
+        if any(draft.checked.get(k) != check_stamp for k in required_runs):
+            refuse("The mapping or destination schema changed since it was checked. Return it to the editor.")
         if draft.editor_id == user.pk and activation.is_production():
             refuse("A different approver is required.")
         new = activation.activate_prepared(
@@ -245,7 +276,9 @@ def apply(pk, user, data, discovery=None):
         refuse("Unknown action.")
     if action in ("tree", "row", "remove_row", "field"):
         draft.content = yaml.safe_dump(content)
-        prepared(draft)
+        updated = prepared(draft)[0]
+        if schema:
+            draft.options = destination_options(updated, schema)
         draft.checked = {}
     draft.revision += 1
     draft.save()
@@ -265,7 +298,9 @@ def confirm_row(draft, user, table, code, target):
 
 def add_suggestions(draft, cfg):
     suggestions = field_suggestions(draft, cfg, sample_paths(draft))
-    for table, options in draft.options.items():
+    # REST enum literals are values, so they cannot be compared to human labels.
+    destination_labels = {} if rest_schema(draft.route) else draft.options
+    for table, options in destination_labels.items():
         if not options or table not in cfg.reference_trees:
             continue
         for row in coverage(cfg, table):

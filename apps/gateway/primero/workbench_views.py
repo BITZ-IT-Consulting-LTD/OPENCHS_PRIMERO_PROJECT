@@ -70,7 +70,7 @@ def detail(request, pk):
     lookup_trace = []
     cfg = workbench.prepared(draft)[0]
     table = request.GET.get("table") or next(iter(cfg.lookups), "")
-    if table not in cfg.lookups:
+    if table and table not in cfg.lookups:
         return HttpResponseBadRequest("Unknown table.")
     active = activation.active_pointer(draft.route_id)
     active_yaml = base64.b64decode(workbench.snapshot(active["hash"])["yaml"]).decode("utf-8") if active else ""
@@ -86,7 +86,8 @@ def detail(request, pk):
             except UnicodeDecodeError:
                 return HttpResponseBadRequest("Mapping file must use UTF-8.")
         try:
-            if data.get("action") == "discover":
+            rest_route = draft.route_id and draft.route.destination.connector_type == "rest"
+            if data.get("action") == "discover" and not rest_route:
                 if (
                     not user.has_perm("primero.change_mappingdraft")
                     or user.pk != draft.editor_id
@@ -96,8 +97,6 @@ def detail(request, pk):
                 connector = connector_for()
                 if draft.route_id:
                     destination = draft.route.destination
-                    if destination.connector_type != "primero":
-                        raise MappingConfigError(["Schema discovery is currently available for Primero destinations."])
                     connection = ready_connection(destination)
                     if connection is None:
                         raise MappingConfigError(["The route destination is unavailable."])
@@ -122,8 +121,8 @@ def detail(request, pk):
     except MappingConfigError as exc:
         paths = {}
         error = error or exc.problems[0]
-    rows = coverage(cfg, table)
-    codes = sorted((set(cfg.lookups[table]) | {r["code"] for r in rows}) - {"*"})
+    rows = coverage(cfg, table) if table else []
+    codes = sorted((set(cfg.lookups.get(table, {})) | {r["code"] for r in rows}) - {"*"})
     if request.GET.get("unmapped"):
         rows = [r for r in rows if r["origin"] == "unmapped"]
     response = TemplateResponse(

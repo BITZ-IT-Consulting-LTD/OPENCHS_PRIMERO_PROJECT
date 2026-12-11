@@ -1,7 +1,7 @@
 {% extends 'admin/base_site.html' %}{% block content %}
 <p>Editor {{ draft.editor }} · {{ draft.state }} · revision {{ draft.revision }}</p>
 {% if error %}<p class="errornote" role="alert">{{ error }}</p>{% endif %}
-<form method="get"><label>Value table <select name="table">{% for t in tables %}<option {% if t == table %}selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
+{% if table %}<form method="get"><label>Value table <select name="table">{% for t in tables %}<option {% if t == table %}selected{% endif %}>{{ t }}</option>{% endfor %}</select></label>
 <label><input type="checkbox" name="unmapped" {% if request.GET.unmapped %}checked{% endif %}>Unmapped only</label><button>Show</button></form>
 <div style="display:flex;gap:2em;flex-wrap:wrap"><section><h2>Source codes</h2><table>
 <tr><th>Source</th><th>Origin</th><th>Mapped from</th><th>Destination</th></tr>
@@ -15,7 +15,9 @@
 <label><input type="checkbox" name="confirm">I confirm this mapping</label>
 <button name="action" value="row">Save row</button>
 <button name="action" value="remove_row">Remove override</button>
-</form></section>{% endif %}</div>
+</form></section>{% endif %}</div>{% elif editable %}
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}">
+<button name="action" value="discover">Read destination options</button></form>{% endif %}
 <details><summary>Diff against the active mapping</summary><pre>{{ diff|default:"No changes" }}</pre></details>
 {% if perms.primero.approve_mappingdraft %}
 {% if draft.route_id %}<p>Route {{ draft.route.source }} / {{ draft.route.code }} / {{ draft.route.destination }}</p>

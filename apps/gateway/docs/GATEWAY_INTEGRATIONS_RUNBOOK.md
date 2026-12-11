@@ -52,14 +52,16 @@ In **Connection proposals**, add a destination proposal. Use an unused `code`, a
 | Primero | `base_url` is the HTTPS API v2 base. Use `auth_mode` of `basic`, `session` or `bearer` and host-bound `secret_env`. Basic and session also need `username_env`. Agree receiving users and required forms and lookups with the Primero team. |
 | REST | Supply `base_url` and `create_path`. Set `reconcile_path` and `update_path` with `{remote_id}` where required. Confirm `id_field`, `response_id_path` and `idempotency_header` with the destination team. Configure `auth_mode` and its bound credential names as agreed. |
 
+For REST, attach the API contract to the destination proposal using **REST schema file** and select its format. The file can be up to 128 KiB. Use a standalone JSON Schema for the create body, an OpenAPI 3 JSON or YAML document for the configured create and update methods and paths, or a synthetic request body to infer optional create fields. OpenAPI must describe an `application/json` body. Upload the relevant contract with local references and explicit top-level fields. Put field constraints in the referenced schema. Provide a simplified request schema if the full contract uses schema composition. Review the extracted field metadata on the proposal before approval.
+
 An authorised approver selects **Approve selected connection proposals**. Production requires a different person. Then propose and approve a route with `source`, `code`, `destination`, `enabled`, `operation_types` and `data_sharing_reference`. Use `create_referral` and add `send_update` only when implemented for that destination. Use a new destination code and route when changing an endpoint that already has referrals. Existing referrals keep their original route for updates.
 
 ## 4. Prepare and activate the mapping
 
-1. In **Mapping workbench**, choose the route and create a draft. A first draft starts from the default mapping as a template. For a configured Primero destination, use discovery to inspect destination options and fields.
+1. In **Mapping workbench**, choose the route and create a draft. A first draft starts from the default mapping as a template. Use **Read destination options** to inspect the Primero fields or the approved REST contract. REST discovery reads the saved metadata offline.
 2. Use synthetic create and update samples for the route's enabled operations. Map fields and select the allowed source reference-tree versions. Resolve unmapped values, verify the parent inheritance and confirm the value rows with the approval reference.
 3. Preview each enabled operation. Check required fields, anonymised reporter handling, and the absence of protected and never-send fields. Review the diff, submit the draft, and have the mapping approver activate it. Record the route ID, mapping version and hash.
-4. REST schema discovery is open. Use a reviewed mapping file based on the supplied contract and verify the exact body against the mock before staging. A shell operator can activate a validated file with `primero_mapping activate --route ID --file PATH --by EDITOR --approved-by APPROVER`. Record the human approvals with the change.
+4. For REST, verify that the previews satisfy the approved required fields, top-level types and enum values. Schema-based previews also flag read-only fields, the reserved generated ID, and undeclared fields on a closed schema. Choose REST enum literals manually. Treat a synthetic sample as a field list and verify its inferred types with the destination team. Repeat the previews after changes to the destination contract.
 
 Intake uses `referral.route_code` or `referral.service_code`. When both are present, use the same route code. Send Update uses the existing referral reference and its route. A supplied update code must match that route. The legacy configuration uses its existing service list and default mapping.
 
@@ -74,7 +76,7 @@ ruff check .
 ruff format --check .
 python manage.py makemigrations --check --dry-run
 pytest -q primero/tests/test_connector_wire.py primero/tests/test_source_routing.py \
-  primero/tests/test_outbound_policy.py primero/tests/test_reference_sets.py
+  primero/tests/test_outbound_policy.py primero/tests/test_reference_sets.py primero/tests/test_rest_schema.py
 pytest -q
 ```
 
@@ -88,6 +90,7 @@ Use authorised integration accounts and synthetic records agreed with the stagin
 | Roles and secrets | Proposer cannot approve without permission. Production approval requires another person. Staff without the mapping permissions cannot edit or approve. Confirm required host bindings and credential presence without showing values. |
 | Default Lesotho route | Run `primero_check --all` with the authorised default Lesotho connection. Validate and submit one synthetic referral, poll delivery and confirm the receiving case and referral. Send a supplementary note and a correction, read back both, and confirm no duplicate. Check signed callbacks or the status feed as configured. |
 | Routed traffic | Repeat with the second source and its own Primero route, then the representative REST route if in rollout. Verify the selected destination, mapped fields and status destination. Confirm the sources can reuse an idempotency key independently and cannot see each other's records. |
+| REST schema | Upload and approve the destination team's actual contract. Discover the fields and compare the create and enabled update previews with the received requests. Confirm the generated ID field, required fields and enum values. Repeat the previews after a contract change. |
 | Category inheritance | With the Ministry-approved table, verify the synthetic Child sacrifice category resolves to the approved Abuse parent mapping and records the expected concern. Verify absent and unmapped cases return the expected validation issues. |
 | Scheduled refresh | Verify a refresh with the read-only staging credential. In a controlled fixture, verify removed mapped codes raise drift and the live mapping stays pinned until an approval. |
 | Recovery | Rehearse route mapping rollback in staging, verify the previous hash on new intake and the original accepted hash on queued operations. Have an operator who did not write the runbook perform this check. |

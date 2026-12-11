@@ -14,6 +14,7 @@ from primero.audit.writer import record
 from primero.callbacks.transport import UnsafeTarget
 from primero.connectors.primero.config import PrimeroConfig
 from primero.connectors.rest import RestConfig
+from primero.connectors.rest_schema import SchemaError
 from primero.destinations import LEGACY_DESTINATION, destination_key
 from primero.enums import OperationStatus, OperationType
 from primero.models import ClientCredential, ConfigChange, Destination, Operation, Referral, Route
@@ -44,6 +45,8 @@ def _connection(kind, data, *, resolve):
         config.validate(resolve=resolve)
         if config.connect_timeout + config.read_timeout >= settings.PRIMERO["LEASE_SECONDS"]:
             raise ValueError("Destination timeouts must fit in one worker lease.")
+    except SchemaError as exc:
+        raise ValidationError(str(exc)) from None
     except (TypeError, ValueError, AttributeError, UnsafeTarget) as exc:
         if isinstance(exc, UnsafeTarget):
             raise ValidationError("The destination URL or its resolved address is outside the approved list.") from None
