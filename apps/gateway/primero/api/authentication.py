@@ -7,6 +7,7 @@ from django.utils import timezone
 from rest_framework import authentication, exceptions
 
 from primero.models import ClientCredential
+from primero.security import record_client_auth_failure
 
 from .keys import parse_token, secret_matches
 
@@ -35,19 +36,29 @@ class ClientKeyAuthentication(authentication.BaseAuthentication):
         scheme, _, token = header.partition(" ")
         parsed = parse_token(token.strip()) if scheme == self.keyword else None
         if parsed is None:
+            self._failed(request, None, "malformed")
             raise exceptions.AuthenticationFailed()
 
         prefix, secret = parsed
         credential = ClientCredential.objects.filter(key_prefix=prefix).first()
         if credential is None or not secret_matches(secret, credential.key_hash) or credential.revoked_at:
+            self._failed(request, prefix, "bad_key")
             raise exceptions.AuthenticationFailed()
         if not credential.is_active:
+            self._failed(request, prefix, "inactive")
             raise exceptions.PermissionDenied()
         if credential.allowed_ips and not _ip_allowed(client_ip(request), credential.allowed_ips):
+            self._failed(request, prefix, "ip_not_allowed")
             raise exceptions.PermissionDenied()
 
         ClientCredential.objects.filter(pk=credential.pk).update(last_used_at=timezone.now())
         return ApiClient(credential), credential
+
+    @staticmethod
+    def _failed(request, prefix, reason):
+        """Audit and count the failure; a source that keeps failing gets 429 (a valid key is never blocked)."""
+        if record_client_auth_failure(prefix, reason, client_ip(request)):
+            raise exceptions.Throttled(wait=60)
 
     def authenticate_header(self, request):
         return self.keyword

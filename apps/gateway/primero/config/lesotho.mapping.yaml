@@ -5,6 +5,20 @@
 # `approved: false` until the Ministry approval is recorded under `approval`; unapproved
 # rows are treated as unmapped, so nothing is sent on a guess. Services stay inactive
 # until their recipient user is agreed.
+#
+# This file changes nothing on a running gateway until it is activated:
+#   python manage.py primero_mapping check
+#   python manage.py primero_mapping activate --by <you> --approved-by <second person>
+# Production activation needs the complete `approval` block, `approved_by` and `approved_on`
+# on every approved lookup row, and two different people (System Design Document, section 8.3).
+#
+# Ownership of each section (change control):
+#   Ministry (approval needed): approval, profiles, case_rules, lookups, services, referral,
+#                               consent, update_types, reporter_targets, flags
+#   Gateway security (never relaxed here): protected_targets, never_send
+#   Operations (tuning, no Ministry sign-off, still activated like any change): retry
+# Open Ministry decision: whether a recorded age is exact or estimated. No `estimated`
+# value is sent, because the gateway does not invent one.
 version: "lesotho-0.1.0"
 approval: {ministry_reference: null, approved_on: null, approved_by: null}
 module_id: primeromodule-cp
@@ -16,6 +30,13 @@ profiles:
   # Lesotho forms require name_first, name_last, sex and age (section 8.4.4).
   standard:  {required: [name_first, name_last, sex, age, protection_concerns]}
   emergency: {required: [name_first, sex]}
+  # Held for a later update with complete_partial: only the minimum to identify the child.
+  # The Ministry must confirm this minimum.
+  partial:   {required: [name_first, sex]}
+
+# Targets that carry the reporter's own details. Every rule writing one must carry
+# `when: not referral.reporter_anonymous` (the loader refuses the file otherwise).
+reporter_targets: [reporter_phone, reporter_name]
 
 case_rules:
   - {target: name_first,  source: "case.clients[0].contact_fullname", transform: split_name.first}
@@ -23,23 +44,31 @@ case_rules:
   - {target: name_last,   source: "case.clients[0].contact_fullname", transform: split_name.last}
   - {target: sex,         source: "case.clients[0].contact_sex_id",   transform: "lookup:sex"}
   - {target: age,         source: "case.clients[0].contact_age",      transform: age_from_value}
-  - {target: estimated,   source: "case.clients[0].contact_age",      transform: "constant:true"}
-  - {target: date_of_birth, source: "case.clients[0].contact_dob",    transform: epoch_or_iso_to_date}
+  - {target: date_of_birth, source: "case.clients[0].contact_dob",    transform: "epoch_or_iso_to_date:Africa/Maseru"}
   - {target: location_current, source: "case.clients[0].contact_location_id_2", transform: "lookup:location"}
-  - {target: protection_concerns, source: case.cat_id_1, transform: "multi_lookup:protection_concern"}
+  # OPENCHS sends the category path cat_id_0 (case type) to cat_id_4. The most specific level
+  # with an approved row is mapped, so a sub-category takes its parent's row; anything else
+  # takes the table's "*" fallback row if one is approved, or is held (section 8.4.1).
+  - {target: protection_concerns, source: "case.cat_id_4|case.cat_id_3|case.cat_id_2|case.cat_id_1",
+     transform: "multi_lookup:protection_concern"}
   - {target: other_org_reference_no, source: case.id, transform: trim}
-  # Targets still to be agreed with the Ministry (section 8.4.4). While empty, a referral
-  # carrying a value is rejected with `config_missing_target`.
-  - {target: null, source: case.narrative,  transform: "note_entry:Helpline report"}
+  # The narrative goes in as a case note (the notes form, found on the Lesotho instance).
+  # The integration role needs write access to the notes form, or Primero drops it silently.
+  - {target: notes_section, source: case.narrative, transform: "note_entry:Helpline report"}
+  # Target still to be agreed with the Ministry (section 8.4.4). While empty, a referral
+  # carrying an ABR ID is rejected with `config_missing_target`.
   - {target: null, source: referral.abr_id, transform: digits_only}
 
 lookups:
   # Each table is either an inline dict or a path to a CSV worksheet (relative to this file).
-  # CSV columns: openchs_code, openchs_label (for humans), primero_id, expected_label, approved.
+  # A row with code `*` is the table's fallback: it takes every code with no approved row
+  # (for example "*" -> other). Optional; whether to have one is a Ministry decision.
+  # CSV columns: openchs_code, openchs_label (for humans), primero_id, expected_label, approved,
+  # then optional provenance: approved_by, approved_on (YYYY-MM-DD), ministry_ref, note.
   # A row with a blank primero_id is a known code that is still unmapped: a referral
-  # carrying it is held. Edit the CSV and the gateway reloads it with no restart; check it
-  # with `python manage.py primero_mapping check`. Nothing is approved until the Ministry
-  # signs off (`approved` stays no).
+  # carrying it is held. Edit the CSV, check it with `python manage.py primero_mapping check`,
+  # then activate it (the gateway keeps running the active snapshot until then). Nothing is
+  # approved until the Ministry signs off (`approved` stays no).
   #
   # OPENCHS "Gender" codes (root 120) -> Primero lookup-gender (male, female, other).
   # Unmapped, so a referral carrying them is held: 361947 "Hermaphrodites" (decision
@@ -78,11 +107,14 @@ update_types:
   supplementary_information: {enabled: true}
   complete_partial: {enabled: true}
   correction: {enabled: true, requires_reason: true}
+  # Not built: the gateway refuses re_referral with `update.type: not_supported` whatever
+  # this says. A new referral for the same case needs a new OPENCHS referral ID.
   re_referral: {enabled: true, requires_reason: true}
 
 protected_targets: [status, workflow, owned_by, assigned_user_names, approval_status_case_plan,
                     approval_status_closure, referred_users, transferred_to_users]
 never_send: [plan, case_plan, recordings, attachments, photos, documents, file_links, token]
 
+# Operations-owned tuning.
 retry: {intervals_minutes: [1, 5, 30, 120]}
 flags: {supporting_material_indicator: false}

@@ -18,7 +18,7 @@
 {% endblock %}
 
 {% block content %}
-<p>Read-only. Mapping changes are reviewed and deployed as files; nothing here edits them.</p>
+<p>Read-only. The gateway runs the active snapshot below. A changed file does nothing until it is activated with <code>manage.py primero_mapping activate</code>.</p>
 <div class="gw-grid">
   <div class="gw-panel">
     <h2>Active mapping</h2>
@@ -27,6 +27,7 @@
       {% if ok %}
       <tr><td>Version</td><td>{{ version }}</td></tr>
       <tr><td>Hash</td><td><code>{{ hash }}</code></td></tr>
+      {% if activation %}<tr><td>Activated</td><td>{{ activation.at }} by {{ activation.by }}{% if activation.approved_by %}, approved by {{ activation.approved_by }}{% endif %}</td></tr>{% endif %}
       <tr><td>Approved rows</td><td class="gw-ok">{{ approved_count }}</td></tr>
       <tr><td>Unapproved rows</td><td class="{% if unapproved_count %}gw-bad{% else %}gw-ok{% endif %}">{{ unapproved_count }}</td></tr>
       {% else %}

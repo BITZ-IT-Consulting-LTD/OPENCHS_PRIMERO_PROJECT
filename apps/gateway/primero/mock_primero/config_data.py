@@ -116,11 +116,22 @@ def lookups(label_changed: bool = False) -> list[dict]:
 
 
 LOCATIONS = [
-    {"id": 1, "code": "LS", "name": _en("Synthetic country"), "admin_level": 0},
-    {"id": 2, "code": "LS01", "name": _en("Synthetic district 1"), "admin_level": 1},
-    {"id": 3, "code": "LS0107", "name": _en("Synthetic council 7"), "admin_level": 2},
+    {"id": 1, "code": "LS", "type": "country", "disabled": False, "name": _en("Synthetic country")},
+    {"id": 2, "code": "LS01", "type": "district", "disabled": False, "name": _en("Synthetic district 1")},
+    {"id": 3, "code": "LS0107", "type": "council", "disabled": False, "name": _en("Synthetic council 7")},
+    {"id": 4, "code": "LS0199", "type": "council", "disabled": True, "name": _en("Synthetic council (disabled)")},
 ]
 
+# Shape of `GET /users/refer-to` upstream: no full_name, `agency` is the agency's unique_id (a string).
 RECIPIENTS = [
-    {"id": 7, "user_name": "mock.case.worker", "full_name": "Synthetic Case Worker", "agency_id": 1},
+    {
+        "id": 7,
+        "user_name": "mock.case.worker",
+        "code": "MK7",
+        "position": "Synthetic case worker",
+        "location": "LS01",
+        "agency": "agency-synthetic",
+        "disabled": False,
+        "services": ["child_protection_service", "psychosocial_service"],
+    },
 ]

@@ -36,3 +36,13 @@ class ClientRateThrottle(SimpleRateThrottle):
         except (RedisError, OSError):
             log.warning("rate-limit cache unavailable; request allowed")
             return True
+
+
+class StatusRateThrottle(ClientRateThrottle):
+    """Budget of the status reads (feed, operation and referral lookups), separate from submissions
+    so polling can never starve POST /referrals (section 6.4)."""
+
+    scope = "status"
+
+    def get_rate(self):
+        return settings.PRIMERO["STATUS_THROTTLE"]

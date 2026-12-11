@@ -88,6 +88,38 @@ class NeedsActionCode(models.TextChoices):
     FORBIDDEN = "forbidden"
     NOT_FOUND = "not_found"
     VALIDATION = "validation"
+    RECONCILE_AMBIGUOUS = "reconcile_ambiguous"
+    POISON_OPERATION = "poison_operation"
+    PAYLOAD_UNREADABLE = "payload_unreadable"
+    CONSENT_WITHDRAWN = "consent_withdrawn"
+    MAPPING_DRIFT = "mapping_drift"
+    FIELDS_NOT_SAVED = "fields_not_saved"
+
+
+class ReferralProgress(models.TextChoices):
+    """Status of the gateway's own referral transition in Primero (section 8.12)."""
+
+    IN_PROGRESS = "in_progress"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    DONE = "done"
+    REVOKED = "revoked"
+
+
+class CaseProgress(models.TextChoices):
+    """Open or closed status of the Primero case (section 8.12)."""
+
+    OPEN = "open"
+    CLOSED = "closed"
+
+
+# Referral statuses after which the transition cannot change again.
+FINAL_REFERRAL_PROGRESS = (ReferralProgress.REJECTED, ReferralProgress.REVOKED)
+
+
+class EventKind(models.TextChoices):
+    STATUS = "status"
+    PROGRESS = "progress"
 
 
 class ActorType(models.TextChoices):
@@ -100,3 +132,19 @@ class CallbackStatus(models.TextChoices):
     PENDING = "pending"
     DELIVERED = "delivered"
     EXPIRED = "expired"
+
+
+class ConsentStatus(models.TextChoices):
+    GIVEN = "given"
+    DECLINED = "declined"
+    WITHDRAWN = "withdrawn"
+    NOT_OBTAINABLE = "not_obtainable"
+
+
+class LawfulBasis(models.TextChoices):
+    CONSENT = "consent"
+    VITAL_INTERESTS = "vital_interests"
+
+
+# Consent states that stop further updates (unless a vital-interests basis with a named supervisor is recorded).
+CONSENT_STOPS_UPDATES = (ConsentStatus.WITHDRAWN, ConsentStatus.DECLINED)

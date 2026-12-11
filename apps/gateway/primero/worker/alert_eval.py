@@ -6,8 +6,9 @@ re-sends open alerts on the re-notify interval. Alerts carry counts, IDs and
 codes only. Single runner: the `JobRun` row is claimed with a conditional update.
 
 Rules not evaluated here: `operation_failed`, `needs_action` and `config_drift`
-are raised where they happen; `backlog_draining` and `audit_chain_broken` have no
-data source yet.
+are raised where they happen; `backlog_draining` is raised by the outage recovery and
+resolved when the drain finishes; `audit_chain_broken` is raised and resolved by the audit
+verification (the daily scheduler job and `primero_check --audit`).
 """
 
 import logging

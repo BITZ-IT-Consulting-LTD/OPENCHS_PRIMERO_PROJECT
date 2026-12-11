@@ -6,9 +6,8 @@ from django.utils import timezone
 
 from primero.api.keys import hash_secret, issue_key
 from primero.audit.writer import record
+from primero.management.actors import actor_name
 from primero.models import ClientCredential
-
-OPERATOR = "cli"
 
 
 class Command(BaseCommand):
@@ -23,37 +22,39 @@ class Command(BaseCommand):
         rotate.add_argument("name")
         revoke = sub.add_parser("revoke", help="Revoke a client's key.")
         revoke.add_argument("name")
+        for parser_ in (create, rotate, revoke):
+            parser_.add_argument("--by", help="Who runs this (default: the operating-system user).")
         sub.add_parser("list", help="List clients (no secrets).")
 
     def handle(self, *args, action, **opts):
         getattr(self, f"_{action}")(**opts)
 
     @transaction.atomic
-    def _create(self, name, allowed_ips, **_):
+    def _create(self, name, allowed_ips, by=None, **_):
         if ClientCredential.objects.filter(name=name).exists():
             raise CommandError(f"client {name!r} already exists; use rotate")
         key = issue_key()
         credential = ClientCredential.objects.create(
             name=name, key_prefix=key.prefix, key_hash=hash_secret(key.secret), allowed_ips=allowed_ips
         )
-        record("client_key_created", "operator", OPERATOR, data={"reason_code": "create"})
+        record("client_key_created", "operator", actor_name(by), data={"reason_code": "create"})
         self._print_key(credential, key.token)
 
     @transaction.atomic
-    def _rotate(self, name, **_):
+    def _rotate(self, name, by=None, **_):
         credential = self._get(name)
         key = issue_key()
         credential.key_prefix, credential.key_hash, credential.revoked_at = key.prefix, hash_secret(key.secret), None
         credential.save(update_fields=["key_prefix", "key_hash", "revoked_at"])
-        record("client_key_created", "operator", OPERATOR, data={"reason_code": "rotate"})
+        record("client_key_created", "operator", actor_name(by), data={"reason_code": "rotate"})
         self._print_key(credential, key.token)
 
     @transaction.atomic
-    def _revoke(self, name, **_):
+    def _revoke(self, name, by=None, **_):
         credential = self._get(name)
         credential.revoked_at = timezone.now()
         credential.save(update_fields=["revoked_at"])
-        record("client_key_revoked", "operator", OPERATOR, data={"reason_code": "revoke"})
+        record("client_key_revoked", "operator", actor_name(by), data={"reason_code": "revoke"})
         self.stdout.write(f"Revoked {name}.")
 
     def _list(self, **_):

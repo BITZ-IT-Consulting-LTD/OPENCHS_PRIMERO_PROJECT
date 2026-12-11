@@ -66,6 +66,12 @@ def test_staff_outside_operator_group_is_refused(client, operation):
 
 
 def test_status_page_never_shows_secret_values(operator):
+    from django.utils import timezone
+
+    from primero.models import WorkerHeartbeat
+
+    now = timezone.now()
+    WorkerHeartbeat.objects.create(worker_id="w", hostname="h", started_at=now, last_seen_at=now)
     page = operator.get(STATUS_URL).content.decode()
     assert "Ready to accept referrals" in page
     assert "mock-1.0.0" in page

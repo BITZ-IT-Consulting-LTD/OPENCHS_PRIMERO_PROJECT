@@ -15,11 +15,16 @@ from .enums import (
     ActorType,
     AttemptOutcome,
     CallbackStatus,
+    CaseProgress,
+    ConsentStatus,
     ErrorClass,
+    EventKind,
+    LawfulBasis,
     LinkageState,
     NeedsActionCode,
     OperationStatus,
     OperationType,
+    ReferralProgress,
     Step,
     UpdateType,
 )
@@ -39,6 +44,12 @@ class ClientCredential(models.Model):
     created_at = models.DateTimeField(db_default=Now())
     last_used_at = models.DateTimeField(null=True, blank=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
+    # Optional status callback (section 6.4). Off unless callback_enabled; the signing secret is
+    # encrypted with the payload key (it must be readable to sign) and is never returned by any endpoint.
+    callback_enabled = models.BooleanField(default=False)
+    callback_url = models.CharField(max_length=500, blank=True, default="")
+    callback_secret_ciphertext = models.BinaryField(null=True, blank=True)
+    callback_secret_key_id = models.PositiveSmallIntegerField(null=True, blank=True)
 
     class Meta:
         db_table = "primero_client_credential"
@@ -63,6 +74,21 @@ class Referral(models.Model):
         "self", on_delete=models.PROTECT, null=True, blank=True, related_name="re_referrals"
     )
     created_by = models.CharField(max_length=150)
+    # Consent and lawful-basis decision (v2.9 section 7.3). Metadata only; blank on rows that pre-date it.
+    consent_status = models.CharField(max_length=16, choices=ConsentStatus.choices, blank=True, default="")
+    lawful_basis = models.CharField(max_length=16, choices=LawfulBasis.choices, blank=True, default="")
+    consent_obtained_from = models.CharField(max_length=16, blank=True, default="")
+    consent_authorised_by = models.CharField(max_length=150, blank=True, default="")
+    consent_updated_at = models.DateTimeField(null=True, blank=True)
+    emergency = models.BooleanField(default=False)
+    partial = models.BooleanField(default=False)
+    supervisor_consulted = models.BooleanField(default=False)
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    # Case progress read from Primero (section 8.12). Status only; blank until the poller has read it.
+    progress_referral_status = models.CharField(max_length=16, choices=ReferralProgress.choices, blank=True, default="")
+    progress_case_status = models.CharField(max_length=16, choices=CaseProgress.choices, blank=True, default="")
+    progress_changed_at = models.DateTimeField(null=True, blank=True)
+    progress_checked_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(db_default=Now())
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -82,6 +108,29 @@ class Referral(models.Model):
         return self.referral_ref
 
 
+class ConsentRecord(models.Model):
+    """One recorded consent decision (history and idempotency of the consent endpoint). No case content."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    referral = models.ForeignKey(Referral, on_delete=models.PROTECT, related_name="consent_records")
+    client = models.ForeignKey(ClientCredential, on_delete=models.PROTECT, related_name="consent_records")
+    idempotency_key = models.CharField(max_length=100)
+    request_fingerprint = models.CharField(max_length=64)
+    status = models.CharField(max_length=16, choices=ConsentStatus.choices)
+    lawful_basis = models.CharField(max_length=16, choices=LawfulBasis.choices)
+    authorised_by = models.CharField(max_length=150, blank=True, default="")
+    recorded_by = models.CharField(max_length=150)
+    cancelled_count = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(db_default=Now())
+
+    class Meta:
+        db_table = "primero_consent_record"
+        constraints = [
+            models.UniqueConstraint(fields=["client", "idempotency_key"], name="uq_consent_client_key"),
+        ]
+        indexes = [models.Index(fields=["referral", "created_at"], name="ix_consent_referral")]
+
+
 class Operation(models.Model):
     """The unit of work and the queue entry."""
 
@@ -99,7 +148,7 @@ class Operation(models.Model):
     request_fingerprint = models.CharField(max_length=64)
     status = models.CharField(max_length=16, choices=OperationStatus.choices, default=OperationStatus.QUEUED)
     step = models.CharField(max_length=24, choices=Step.choices)
-    attempt_count = models.PositiveSmallIntegerField(default=0)
+    attempt_count = models.PositiveIntegerField(default=0)
     retries_used = models.PositiveSmallIntegerField(default=0)
     failed_at = models.DateTimeField(null=True, blank=True)
     next_attempt_at = models.DateTimeField(null=True, blank=True, db_default=Now())
@@ -127,7 +176,9 @@ class Operation(models.Model):
         indexes = [
             models.Index(
                 fields=["next_attempt_at"],
-                condition=Q(status__in=[OperationStatus.QUEUED, OperationStatus.RETRY_WAIT]),
+                condition=Q(
+                    status__in=[OperationStatus.QUEUED, OperationStatus.RETRY_WAIT, OperationStatus.UNRESOLVED]
+                ),
                 name="ix_op_due",
             ),
             models.Index(fields=["lease_until"], condition=Q(status=OperationStatus.SENDING), name="ix_op_lease"),
@@ -143,7 +194,7 @@ class Attempt(models.Model):
     """Evidence of every attempt. No request or response bodies are stored."""
 
     operation = models.ForeignKey(Operation, on_delete=models.CASCADE, related_name="attempts")
-    attempt_no = models.PositiveSmallIntegerField()
+    attempt_no = models.PositiveIntegerField()
     step = models.CharField(max_length=24, choices=Step.choices)
     started_at = models.DateTimeField(db_default=Now())
     finished_at = models.DateTimeField(null=True, blank=True)
@@ -180,7 +231,7 @@ class AuditEvent(models.Model):
 
 
 class GatewayState(models.Model):
-    """Gateway-wide runtime state held as single rows (`circuit`, `auth_pause`, `drain`)."""
+    """Gateway-wide runtime state held as single rows (`circuit`, which also holds the login pause, and `drain`)."""
 
     key = models.CharField(max_length=50, primary_key=True)
     value = models.JSONField(default=dict)
@@ -216,16 +267,50 @@ class JobRun(models.Model):
         db_table = "primero_job_run"
 
 
+class StatusEvent(models.Model):
+    """One status change of an operation: the `changed_since` feed and the callback source (section 6.4).
+
+    Rows are written only by the database triggers `primero_status_event` and `primero_progress_event`,
+    in the transaction of the change itself, so a rolled-back change leaves no event. `txid` is the writing
+    transaction's id; the feed orders by (`txid`, `id`) and shows a row only once every lower transaction has
+    finished, so a late commit can never be skipped. `event_uid` is the stable event id that OPENCHS
+    deduplicates on (also the callback `webhook-id`). Status data only, never case content.
+    """
+
+    id = models.BigAutoField(primary_key=True)
+    txid = models.BigIntegerField(editable=False)
+    event_uid = models.UUIDField(unique=True, editable=False)
+    operation = models.ForeignKey(Operation, on_delete=models.CASCADE, related_name="status_events")
+    client = models.ForeignKey(ClientCredential, on_delete=models.PROTECT, related_name="status_events")
+    status = models.CharField(max_length=16, choices=OperationStatus.choices)
+    # "status": the operation's status changed; "progress": the referral's progress changed (section 8.12).
+    kind = models.CharField(max_length=8, choices=EventKind.choices, db_default=EventKind.STATUS)
+    occurred_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "primero_status_event"
+        indexes = [models.Index(fields=["client", "txid", "id"], name="ix_event_feed")]
+
+
 class CallbackOutbox(models.Model):
-    """Durable queue of status notifications to OPENCHS. Status data only, never case content."""
+    """Durable queue of status notifications to OPENCHS. Status data only, never case content.
+
+    The trigger writes a row with the status event for a client that has the callback enabled. `body`
+    is empty until the first attempt, then frozen, so every retry sends identical bytes.
+    """
 
     operation = models.ForeignKey(Operation, on_delete=models.CASCADE, related_name="callbacks")
+    client = models.ForeignKey(
+        ClientCredential, on_delete=models.CASCADE, null=True, blank=True, related_name="callbacks"
+    )
+    event = models.OneToOneField(StatusEvent, on_delete=models.CASCADE, null=True, blank=True, related_name="callback")
     status = models.CharField(max_length=16, choices=CallbackStatus.choices, default=CallbackStatus.PENDING)
     body = models.JSONField()
     attempts = models.PositiveSmallIntegerField(default=0)
     next_attempt_at = models.DateTimeField(db_default=Now())
     delivered_at = models.DateTimeField(null=True, blank=True)
     last_http_status = models.PositiveSmallIntegerField(null=True, blank=True)
+    last_error = models.CharField(max_length=40, blank=True, default="")
     created_at = models.DateTimeField(db_default=Now())
 
     class Meta:
@@ -235,6 +320,22 @@ class CallbackOutbox(models.Model):
                 fields=["next_attempt_at"], condition=Q(status=CallbackStatus.PENDING), name="ix_callback_due"
             ),
         ]
+
+
+class CallbackAttempt(models.Model):
+    """Metadata of one delivery attempt of a callback (no request or response body)."""
+
+    outbox = models.ForeignKey(CallbackOutbox, on_delete=models.CASCADE, related_name="delivery_attempts")
+    attempt_no = models.PositiveSmallIntegerField()
+    attempted_at = models.DateTimeField(db_default=Now())
+    outcome = models.CharField(max_length=16)  # delivered, http_error, network_error, refused
+    http_status = models.PositiveSmallIntegerField(null=True, blank=True)
+    error_code = models.CharField(max_length=40, blank=True, default="")
+    duration_ms = models.PositiveIntegerField(null=True, blank=True)
+
+    class Meta:
+        db_table = "primero_callback_attempt"
+        indexes = [models.Index(fields=["outbox", "attempt_no"], name="ix_cbattempt_outbox")]
 
 
 class Outage(models.Model):

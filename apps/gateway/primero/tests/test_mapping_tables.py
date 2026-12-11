@@ -1,8 +1,7 @@
-"""CSV lookup tables, hot reload and the `primero_mapping` command."""
+"""CSV lookup tables (with provenance columns) and the `primero_mapping` command."""
 
 import io
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -11,10 +10,12 @@ from django.conf import settings
 from django.core.management import CommandError, call_command
 
 from primero.mapping import config
-from primero.mapping.config import MappingConfigError, get_mapping, load_mapping, parse_lookup_csv
+from primero.mapping.config import MappingConfigError, load_mapping, parse_lookup_csv
 from primero.mapping.engine import build_create
 
 from .factories import referral_body
+
+pytestmark = pytest.mark.django_db
 
 CONFIG_DIR = Path(settings.BASE_DIR) / "primero" / "config"
 HEADER = "openchs_code,openchs_label,primero_id,expected_label,approved\n"
@@ -40,12 +41,6 @@ def active(tmp_path, settings):
     config.clear_cache()
     yield path
     config.clear_cache()
-
-
-def bump(path):
-    """Make sure the mtime differs even on coarse filesystems."""
-    st = path.stat()
-    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
 
 
 def test_csv_tables_work_end_to_end(active):
@@ -117,37 +112,37 @@ def test_hash_changes_when_csv_changes(tmp_path):
     assert load_mapping(path).hash != before
 
 
-def test_hot_reload_on_yaml_edit(active):
-    first = get_mapping()
-    assert get_mapping() is first  # cached while nothing changes
+def test_five_column_files_still_load_and_have_empty_provenance(active):
+    cfg = load_mapping(active)
+    assert cfg.sheets["sex"][0]["approved_by"] == "" and cfg.sheets["sex"][0]["ministry_ref"] == ""
+
+
+def test_provenance_columns_are_parsed():
+    header = HEADER.strip() + ",approved_by,approved_on,ministry_ref,note\n"
+    raw = (header + "1,A,a,A,yes,a.person,2026-01-31,MIN-7,agreed\n").encode()
+    loaded, sheet, problems = parse_lookup_csv("t.csv", raw)
+    assert not problems and loaded["1"]["primero_id"] == "a"
+    assert sheet[0]["approved_by"] == "a.person" and sheet[0]["approved_on"] == "2026-01-31"
+    assert sheet[0]["ministry_ref"] == "MIN-7" and sheet[0]["note"] == "agreed"
+
+
+def test_bad_provenance_date_and_header_are_refused():
+    header = HEADER.strip() + ",approved_by,approved_on\n"
+    _, _, problems = parse_lookup_csv("t.csv", (header + "1,A,a,A,yes,x,31/01/2026\n").encode())
+    assert any("approved_on must be an ISO date" in p for p in problems)
+    _, _, problems = parse_lookup_csv("t.csv", (HEADER.strip() + ",surprise\n").encode())
+    assert any("header must be" in p for p in problems)
+
+
+def test_editing_a_file_does_not_change_the_active_mapping(active, tmp_path):
+    from primero.mapping import activation
+
+    activation.activate(active, by="alice")
+    before = config.get_mapping().hash
     data = yaml.safe_load(active.read_text())
     data["version"] = "edited-9.9.9"
     active.write_text(yaml.safe_dump(data))
-    bump(active)
-    assert get_mapping().version == "edited-9.9.9"
-
-
-def test_hot_reload_on_csv_edit(active):
-    assert "361948" not in get_mapping().lookups["sex"]
-    csv_path = active.parent / "sex.csv"
-    csv_path.write_text(SEX_CSV.replace("361948,Unknown,,,no", "361948,Unknown,unknown,Unknown,yes"))
-    bump(csv_path)
-    cfg = get_mapping()
-    assert cfg.lookups["sex"]["361948"]["primero_id"] == "unknown"
-
-
-def test_hot_reload_invalid_edit_raises_then_recovers(active):
-    get_mapping()
-    csv_path = active.parent / "sex.csv"
-    good = csv_path.read_text()
-    csv_path.write_text(HEADER + "1,A,a,A,maybe\n")
-    bump(csv_path)
-    with pytest.raises(MappingConfigError):
-        get_mapping()
-    assert config.mapping_ready()[0] is False
-    csv_path.write_text(good)
-    bump(csv_path)
-    assert config.mapping_ready()[0] is True
+    assert config.get_mapping().hash == before and config.get_mapping().version == "mock-1.0.0"
 
 
 def run(*args):
@@ -202,7 +197,7 @@ def test_command_worksheet_adds_missing_codes(active, tmp_path):
     assert loaded["362263"]["primero_id"] == "physical_abuse"
 
     run("worksheet", "sex", "--out", str(out_path))
-    assert out_path.read_text(encoding="utf-8-sig").splitlines()[0] == HEADER.strip()
+    assert out_path.read_text(encoding="utf-8-sig").splitlines()[0].startswith(HEADER.strip())
 
 
 def test_lesotho_mapping_loads_and_nothing_is_approved():

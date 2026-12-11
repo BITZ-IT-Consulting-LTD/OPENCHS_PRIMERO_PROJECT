@@ -66,7 +66,12 @@ RETRYABLE = (OperationStatus.FAILED, OperationStatus.RETRY_WAIT)
 # needs_action codes where Primero gave a definite answer and a fix outside the gateway is the cure
 # (section 10.3). uuid_conflict (a case that is not ours) and validation_* (the payload itself is
 # wrong) are never retried.
-RETRYABLE_CODES = (NeedsActionCode.FORBIDDEN, NeedsActionCode.NOT_FOUND, NeedsActionCode.REFERRAL_REFUSED)
+RETRYABLE_CODES = (
+    NeedsActionCode.FORBIDDEN,
+    NeedsActionCode.NOT_FOUND,
+    NeedsActionCode.REFERRAL_REFUSED,
+    NeedsActionCode.FIELDS_NOT_SAVED,
+)
 # needs_action codes that a mapping fix can clear (section 8.10, Re-validate).
 REVALIDATE_CODES = (
     NeedsActionCode.UNMAPPED_VALUE,
@@ -98,7 +103,7 @@ def _close_alerts(op: Operation) -> None:
 def retry_now(operation_id, actor: str, reason_code: str, *, dry_run: bool = False) -> Operation:
     """failed or retry_wait -> queued, due now, retry budget reset.
 
-    A needs_action operation with a retryable code (forbidden, not_found, referral_refused)
+    A needs_action operation with a retryable code (forbidden, not_found, referral_refused, fields_not_saved)
     is also accepted while its payload is still held. Retry never calls Primero: the worker
     reconciles first whenever `last_error_class` is `uncertain`, and a needs_action
     operation that ever had an uncertain attempt at its current step is marked uncertain

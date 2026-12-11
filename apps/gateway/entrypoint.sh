@@ -17,9 +17,22 @@ else:
 PY
 fi
 
-# Only the web service migrates; the worker sets SKIP_MIGRATIONS=1.
+# Refuse to start an unsafe production configuration (primero/checks.py).
+python manage.py check --fail-level ERROR
+
+# Only the web service migrates; the worker and scheduler set SKIP_MIGRATIONS=1.
+# With the database roles of deploy/db_roles.sql, migrations run as DB_MIGRATE_USER (the schema
+# owner) and the services run as the unprivileged DB_USER.
+# Migrations get looser database timeouts than the services: no statement limit, a minute to take a lock.
 if [ "${SKIP_MIGRATIONS:-0}" != "1" ]; then
-    python manage.py migrate --noinput
+    (
+        # A subshell, so the migration role never leaks into the service started below.
+        if [ -n "${DB_MIGRATE_USER:-}" ]; then
+            export DB_USER="$DB_MIGRATE_USER" DB_PASSWORD="${DB_MIGRATE_PASSWORD:-}"
+        fi
+        export DB_STATEMENT_TIMEOUT_MS=0 DB_LOCK_TIMEOUT_MS=60000 DB_IDLE_IN_TX_TIMEOUT_MS=600000
+        python manage.py migrate --noinput
+    )
     python manage.py collectstatic --noinput >/dev/null
 fi
 

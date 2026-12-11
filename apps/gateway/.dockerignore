@@ -5,3 +5,10 @@ staticfiles/
 **/__pycache__/
 **/*.pyc
 .pytest_cache/
+deploy/nginx/tls/
+deploy/nginx/acme/
+backups/
+.cache/
+.local/
+.coverage
+htmlcov/

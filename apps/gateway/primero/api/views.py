@@ -4,24 +4,35 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from primero.health import health_status
+from primero.health import detail_allowed, health_status
 from primero.mapping.drift import sending_blocked
 from primero.services import queries
-from primero.services.submission import active_mapping, check_create, submit_create_referral, submit_update
+from primero.services.submission import (
+    active_mapping,
+    check_create,
+    record_consent,
+    submit_create_referral,
+    submit_update,
+)
 
 from .errors import ApiError, field_issues
-from .serializers import IDEMPOTENCY_KEY, CreateReferralSerializer, SendUpdateSerializer
+from .serializers import IDEMPOTENCY_KEY, ConsentDecisionSerializer, CreateReferralSerializer, SendUpdateSerializer
+from .throttling import StatusRateThrottle
 
 
 class HealthView(APIView):
-    """Liveness/readiness for the load balancer and monitoring. No authentication, no sensitive data."""
+    """Readiness for the load balancer and monitoring. Anyone gets {status}; the per-check detail
+    goes only to an authenticated client or the internal network. `?probe=live` checks the database only."""
 
     authentication_classes = []
     permission_classes = [AllowAny]
 
     def get(self, request):
-        ready, checks = health_status()
-        return Response({"status": "ok" if ready else "not_ready", "checks": checks}, status=200 if ready else 503)
+        ready, checks = health_status(live=request.query_params.get("probe") == "live")
+        body = {"status": "ok" if ready else "not_ready"}
+        if detail_allowed(request):
+            body["checks"] = checks
+        return Response(body, status=200 if ready else 503)
 
 
 class ServicesView(APIView):
@@ -74,14 +85,38 @@ class UpdatesView(APIView):
         return Response(result.body, status=result.http_status)
 
 
+class ConsentView(APIView):
+    def post(self, request, referral_ref):
+        key = idempotency_key(request)
+        serializer = ConsentDecisionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = record_consent(request.user.credential, referral_ref, key, serializer.validated_data)
+        return Response(result.body, status=result.http_status)
+
+
 class ReferralDetailView(APIView):
+    throttle_classes = [StatusRateThrottle]
+
     def get(self, request, referral_ref):
         return Response(queries.referral_body(queries.get_referral(request.user.credential, referral_ref)))
 
 
 class OperationDetailView(APIView):
+    throttle_classes = [StatusRateThrottle]
+
     def get(self, request, operation_id):
         return Response(queries.operation_body(queries.get_operation(request.user.credential, operation_id)))
+
+
+class OperationListView(APIView):
+    """GET /operations?changed_since=<cursor>&limit=<n>: this client's status changes, oldest first (6.4)."""
+
+    throttle_classes = [StatusRateThrottle]
+
+    def get(self, request):
+        limit = queries.parse_limit(request.query_params.get("limit"))
+        feed = queries.status_feed(request.user.credential, request.query_params.get("changed_since") or None, limit)
+        return Response(feed)
 
 
 def idempotency_key(request) -> str:

@@ -29,7 +29,7 @@ def test_create_referral_is_accepted_and_queued(api):
     response = post(api, referral_body())
     assert response.status_code == 202
     body = response.json()
-    assert set(body) == {"operation_id", "referral_ref", "status", "status_url"}
+    assert set(body) == {"operation_id", "referral_ref", "status", "business_status", "progress", "status_url"}
     assert body["status"] == "queued" and body["referral_ref"].startswith("LSR-")
 
     op = Operation.objects.get()

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import requests
 from requests.adapters import HTTPAdapter
-from urllib3.exceptions import NameResolutionError, NewConnectionError
+from urllib3.exceptions import MaxRetryError, NameResolutionError, NewConnectionError
 
 from . import errors
 
@@ -48,9 +48,12 @@ class PrimeroHttp:
         self.session.mount("http://", HTTPAdapter(max_retries=0))
         self.session.headers.update({"User-Agent": USER_AGENT, "Accept": "application/json"})
 
-    def request(self, method, path, *, token=None, json=None, params=None) -> requests.Response:
-        """Send one request. Returns the response for 2xx; raises a PrimeroError otherwise."""
-        headers = {"Authorization": f"Bearer {token}"} if token else {}
+    def request(self, method, path, *, headers=None, json=None, params=None) -> requests.Response:
+        """Send one request. Returns the response for 2xx; raises a PrimeroError otherwise.
+
+        `headers` carries the credentials (built by the authenticator); they are never logged.
+        """
+        headers = dict(headers or {})
         started = time.monotonic()
         try:
             response = self.session.request(
@@ -74,21 +77,23 @@ class PrimeroHttp:
 
 
 def classify_exception(exc: requests.RequestException, method: str) -> errors.PrimeroError:
-    """Decide whether the request could have reached Primero."""
+    """Decide whether the request could have reached Primero.
+
+    Only a failure while opening the connection proves nothing was sent. A timeout or a
+    reset after that point on a write is uncertain. Both count toward the circuit breaker.
+    """
     name = type(exc).__name__
-    if isinstance(exc, (requests.ConnectTimeout, requests.exceptions.SSLError)):
-        return errors.ConnectFailed(name)
-    if isinstance(exc, requests.ConnectionError) and _never_connected(exc):
+    if isinstance(exc, requests.ConnectTimeout) or _connect_stage(exc):
         return errors.ConnectFailed(name)
     if method in IDEMPOTENT_METHODS:
         return errors.ServerUnavailable(name)
-    return errors.UncertainError(name)
+    return errors.UncertainError(name, circuit_signal=True)
 
 
 def classify_response(response: requests.Response, method: str) -> errors.PrimeroError:
     status = response.status_code
     code, field = _error_details(response)
-    kwargs = {"http_status": status, "code": code, "field": field}
+    kwargs = {"http_status": status, "code": code, "field": field, "retry_after": _retry_after(response)}
     if status == 401:
         return errors.AuthError("unauthorized", **kwargs)
     if status == 403:
@@ -100,25 +105,31 @@ def classify_response(response: requests.Response, method: str) -> errors.Primer
     if status == 422:
         return errors.Unprocessable("unprocessable", **kwargs)
     if status == 429:
-        return errors.RateLimited("rate_limited", retry_after=_retry_after(response), **kwargs)
-    if status in (502, 503, 504):
-        return errors.ServerUnavailable("unavailable", **kwargs)
+        return errors.RateLimited("rate_limited", **kwargs)
     if status >= 500:
+        signal = status in (502, 503, 504)  # a plain 500 is usually one bad payload, not an outage
         if method in IDEMPOTENT_METHODS:
-            return errors.ServerUnavailable("server_error", **kwargs)
-        return errors.UncertainError("server_error", **kwargs)
+            return errors.ServerUnavailable(
+                "unavailable" if signal else "server_error", circuit_signal=signal, **kwargs
+            )
+        # A write may have been applied before the proxy or Primero failed: never resend blindly.
+        return errors.UncertainError("server_error", circuit_signal=signal, **kwargs)
     return errors.BadRequest("bad_request", **kwargs)
 
 
-def _never_connected(exc: BaseException) -> bool:
-    """True if the failure happened while opening the connection (nothing was sent)."""
+def _connect_stage(exc: BaseException) -> bool:
+    """True if the failure happened while opening the connection (nothing was sent).
+
+    With retries off, urllib3 raises MaxRetryError only for connect-stage failures
+    (including a TLS handshake that fails); read errors are raised as they are.
+    """
     pending, seen = [exc], set()
     while pending:
         current = pending.pop()
         if current is None or id(current) in seen:
             continue
         seen.add(id(current))
-        if isinstance(current, (NewConnectionError, NameResolutionError, ConnectionRefusedError)):
+        if isinstance(current, (NewConnectionError, NameResolutionError, ConnectionRefusedError, MaxRetryError)):
             return True
         pending += [current.__cause__, current.__context__, getattr(current, "reason", None)]
         pending += [arg for arg in getattr(current, "args", ()) if isinstance(arg, BaseException)]
@@ -126,18 +137,24 @@ def _never_connected(exc: BaseException) -> bool:
 
 
 def _error_details(response: requests.Response) -> tuple[str | None, str | None]:
-    """Keep only Primero's error code and field name; drop the message."""
+    """Read Primero's error body `{errors: [{status, resource, detail?, message}]}`.
+
+    Returns the status Primero reports and the field(s): for a 422 `detail` is a list of
+    JSON pointers (`/sex`), for other validation errors a field name. `message` is dropped
+    because it may echo submitted values. Primero never sends a `code` key.
+    """
     try:
         first = (response.json().get("errors") or [{}])[0]
-    except (ValueError, AttributeError, IndexError):
+        status, detail = first.get("status"), first.get("detail")
+    except (ValueError, AttributeError, IndexError, TypeError):
         return None, None
-    code = first.get("code")
-    detail = first.get("detail")
-    return (str(code)[:64] if code is not None else None, str(detail)[:120] if detail else None)
+    if isinstance(detail, (list, tuple)):
+        detail = ",".join(str(item)[:60] for item in detail[:10])
+    return (str(status)[:64] if status is not None else None, str(detail)[:120] if detail else None)
 
 
 def _retry_after(response: requests.Response) -> int | None:
-    value = response.headers.get("Retry-After", "")
+    value = response.headers.get("Retry-After", "").strip()
     return int(value) if value.isdigit() else None
 
 

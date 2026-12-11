@@ -1,0 +1,69 @@
+# Production additions: the nginx reverse proxy (System Design Document, sections 16.1 and 16.2) and the maintenance
+# service that runs the retention purge as the gateway_maint database role (13.3).
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# This file is not combined with docker-compose.override.yml (development), so always pass both -f flags.
+# TLS: put fullchain.pem and privkey.pem in TLS_DIR (default ./deploy/nginx/tls, never committed).
+# nginx has a fixed address on the compose network, so set PRIMERO_TRUSTED_PROXY_IPS=172.28.10.2 in .env:
+# the gateway then reads the client address from X-Real-IP only when the request comes from nginx.
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.28.10.0/24
+
+services:
+  backend:
+    volumes:
+      # collectstatic output, served by nginx (admin stylesheets).
+      - staticfiles:/app/staticfiles
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "${NGINX_HTTP_BIND:-0.0.0.0}:80:80"
+      - "${NGINX_HTTPS_BIND:-0.0.0.0}:443:443"
+    volumes:
+      - ./deploy/nginx:/etc/nginx/conf.d:ro
+      - ${TLS_DIR:-./deploy/nginx/tls}:/etc/nginx/tls:ro
+      - ${ACME_DIR:-./deploy/nginx/acme}:/var/www/acme:ro
+      - staticfiles:/srv/static:ro
+    networks:
+      default:
+        ipv4_address: 172.28.10.2
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "nginx -t >/dev/null 2>&1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  # Retention purge, once a day at PURGE_HOUR_UTC (default 2). Runs as MAINT_DB_USER (gateway_maint): the only
+  # role allowed to delete audit rows. Without MAINT_DB_USER it falls back to DB_USER, which suits the bundled
+  # single-owner database only. No Primero credentials are needed, but the image reads them from .env as usual.
+  maintenance:
+    image: primero-gateway:dev
+    env_file: .env
+    environment:
+      DB_HOST: db
+      DB_USER: ${MAINT_DB_USER:-${DB_USER:-gateway}}
+      DB_PASSWORD: ${MAINT_DB_PASSWORD:-${DB_PASSWORD}}
+      SKIP_MIGRATIONS: "1"
+      DB_STATEMENT_TIMEOUT_MS: "1800000"
+      DB_LOCK_TIMEOUT_MS: "30000"
+    depends_on:
+      db:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    command: ["sh", "deploy/maintenance.sh"]
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+volumes:
+  staticfiles:

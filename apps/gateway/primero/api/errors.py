@@ -13,6 +13,8 @@ from rest_framework.views import exception_handler as drf_exception_handler
 
 MESSAGES = {
     "malformed_request": "The request is not valid JSON or has the wrong types.",
+    "invalid_json": "The JSON body is nested too deeply.",
+    "length_required": "Send the body with a Content-Length header (chunked bodies are not accepted).",
     "unauthenticated": "Missing or invalid client key.",
     "forbidden": "This client is not allowed to call the gateway.",
     "not_found": "Not found.",
@@ -24,6 +26,7 @@ MESSAGES = {
     "referral_not_linked": "The referral does not have a confirmed Primero case yet.",
     "operation_in_progress": "A request with this idempotency key is still being processed.",
     "duplicate_referral": "This OPENCHS referral was already submitted.",
+    "case_already_referred": "This OPENCHS case already has a referral; re-referral is not supported.",
     "payload_too_large": "The request body is too large.",
     "validation_failed": "The referral is missing required information.",
     "idempotency_key_reused": "This idempotency key was already used with a different request.",
@@ -68,7 +71,9 @@ def exception_handler(exc, context):
     if isinstance(exc, ApiError):
         return error_response(request, exc.status_code, exc.error_code, exc.fields)
     if isinstance(exc, exceptions.ValidationError):
-        return error_response(request, status.HTTP_422_UNPROCESSABLE_ENTITY, "validation_failed", _fields(exc.detail))
+        return error_response(
+            request, status.HTTP_422_UNPROCESSABLE_ENTITY, "validation_failed", field_issues(exc.detail)
+        )
 
     if isinstance(exc, RequestDataTooBig):
         return error_response(request, status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "payload_too_large")
@@ -82,17 +87,13 @@ def exception_handler(exc, context):
 
 
 def field_issues(detail, prefix="") -> list[dict]:
-    return _fields(detail, prefix)
-
-
-def _fields(detail, prefix="") -> list[dict]:
     """Flatten DRF validation errors into [{"path", "code"}] without values."""
     if isinstance(detail, dict):
-        return [f for key, value in detail.items() for f in _fields(value, f"{prefix}{key}." if key else prefix)]
+        return [f for key, value in detail.items() for f in field_issues(value, f"{prefix}{key}." if key else prefix)]
     if isinstance(detail, list):
         if detail and all(isinstance(item, exceptions.ErrorDetail) for item in detail):
             return [{"path": prefix.rstrip("."), "code": item.code} for item in detail]
-        return [f for i, value in enumerate(detail) for f in _fields(value, f"{prefix.rstrip('.')}[{i}].")]
+        return [f for i, value in enumerate(detail) for f in field_issues(value, f"{prefix.rstrip('.')}[{i}].")]
     return [{"path": prefix.rstrip("."), "code": getattr(detail, "code", "invalid")}]
 
 

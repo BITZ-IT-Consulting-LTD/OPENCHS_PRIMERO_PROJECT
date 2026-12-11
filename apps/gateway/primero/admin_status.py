@@ -19,12 +19,12 @@ from django.template.response import TemplateResponse
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
-from .admin import is_operator, status_badge
+from .admin import can_view, is_operator, status_badge
 from .client.api import PrimeroClient
 from .client.errors import PrimeroError
 from .enums import PENDING_STATUSES, OperationStatus
 from .health import health_status
-from .mapping import drift
+from .mapping import activation, drift
 from .mapping.config import get_mapping, mapping_ready
 from .models import Alert, GatewayState, JobRun, Operation, WorkerHeartbeat
 
@@ -48,8 +48,10 @@ SHOWN_SETTINGS = (
 
 @require_http_methods(["GET", "POST"])
 def status_view(request):
-    if not is_operator(request.user):
+    if not can_view(request.user):
         raise PermissionDenied
+    if request.method == "POST" and not is_operator(request.user):
+        raise PermissionDenied  # the connection test and drift run are actions, not views
     action = request.POST.get("action") if request.method == "POST" else None
     connection = _test_connection() if action == "test_connection" else None
     drift_error = _run_drift(request.user.get_username()) if action == "drift" else None
@@ -77,7 +79,7 @@ def status_view(request):
 @require_http_methods(["GET"])
 def mapping_view(request):
     """Read-only view of the active mapping, /admin/primero/mapping/ (sections 8.3, 12.4)."""
-    if not is_operator(request.user):
+    if not can_view(request.user):
         raise PermissionDenied
     ok, error = mapping_ready()
     context = {
@@ -87,6 +89,7 @@ def mapping_view(request):
         "error": error,
         "file": Path(settings.PRIMERO["MAPPING_FILE"]).name,
         "drift": drift.last_result(),
+        "activation": activation.active_pointer() if ok else None,
     }
     if ok:
         context.update(_mapping_detail(get_mapping(), context["drift"]))
@@ -152,7 +155,12 @@ def _mapping_detail(cfg, drift_result: dict | None) -> dict:
 
 def _mapping_panel() -> dict:
     ok, error = mapping_ready()
+    pointer = activation.active_pointer() if ok else None
     panel = {"ok": ok, "error": error, "file": Path(settings.PRIMERO["MAPPING_FILE"]).name}
+    if pointer:
+        panel.update(
+            activated_by=pointer.get("by"), approved_by=pointer.get("approved_by"), activated_at=pointer.get("at")
+        )
     if ok:
         cfg = get_mapping()
         panel.update(
@@ -188,36 +196,23 @@ def _queue() -> dict:
 
 def _test_connection() -> dict:
     started = time.monotonic()
-    client = None
     try:
-        client = PrimeroClient.from_settings()
-        forms = client.get_forms()
+        forms = PrimeroClient.from_settings().get_forms()
         outcome = {"ok": True, "detail": f"Logged in and read {len(forms)} form definitions."}
     except PrimeroError as exc:
         outcome = {"ok": False, "detail": f"{type(exc).__name__} ({exc.error_class})"}
     except Exception as exc:  # configuration problems: report the class only, never the message
         outcome = {"ok": False, "detail": type(exc).__name__}
-    finally:
-        if client is not None:
-            try:
-                client.logout()
-            except Exception:  # best effort; the token expires anyway
-                pass
     outcome["latency_ms"] = round((time.monotonic() - started) * 1000)
     return outcome
 
 
 def _run_drift(username: str) -> str | None:
     """Run the drift check now. Returns an error description if Primero could not be read."""
-    client = None
     try:
-        client = PrimeroClient.from_settings()
-        drift.run_check(client, get_mapping(), actor=username)
+        drift.run_check(PrimeroClient.from_settings(), get_mapping(), actor=username)
     except PrimeroError as exc:
         return f"{type(exc).__name__} ({exc.error_class})"
     except Exception as exc:  # configuration problems: report the class only
         return type(exc).__name__
-    finally:
-        if client is not None:
-            client.logout()
     return None

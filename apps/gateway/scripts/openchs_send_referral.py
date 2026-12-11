@@ -2,7 +2,7 @@
 """Send OPENCHS cases to the gateway as Create Referrals (reference OPENCHS-side client).
 
 Reads the case, its first client and its reporter from the OPENCHS API, builds the
-request of System Design Document section 6 (docs/examples/create_referral.json),
+request in section 6 of the System Design Document (docs/examples/create_referral.json),
 posts it with an Idempotency-Key and follows the operation until it settles.
 
 With --check, each case is built the same way and posted to POST /referrals/validate, which
@@ -38,7 +38,8 @@ from collections import Counter
 from datetime import UTC, datetime
 
 CONSENT_STATES = ("given", "declined", "withdrawn", "not_obtainable")
-CASE_FIELDS = ("id", "narrative", "created_on", "cat_id_1", "reporter_phone")
+CATEGORY_LEVELS = ("cat_id_1", "cat_id_2", "cat_id_3", "cat_id_4")
+CASE_FIELDS = ("id", "narrative", "created_on", *CATEGORY_LEVELS, "reporter_phone")
 CLIENT_FIELDS = (
     "contact_fullname",
     "contact_sex_id",
@@ -47,7 +48,11 @@ CLIENT_FIELDS = (
     "contact_location_id_2",
     "contact_phone",
 )
-CODE_PATHS = ("case.cat_id_1", "case.clients[0].contact_sex_id", "case.clients[0].contact_location_id_2")
+CODE_PATHS = (
+    *(f"case.{c}" for c in CATEGORY_LEVELS),
+    "case.clients[0].contact_sex_id",
+    "case.clients[0].contact_location_id_2",
+)
 TERMINAL = {"delivered", "failed", "needs_action", "cancelled"}
 
 
@@ -68,6 +73,7 @@ class OpenChs:
         self._get("", {"Authorization": f"Basic {token}"})
 
     def _get(self, path: str, extra: dict | None = None, attempts: int = 3) -> dict:
+        # The ngrok header is ignored by other hosts; it skips ngrok's interstitial page on tunnelled test servers.
         headers = {"Accept": "application/json", "ngrok-skip-browser-warning": "1", **(extra or {})}
         request = urllib.request.Request(self.base + path, headers=headers)
         for attempt in range(1, attempts + 1):
@@ -130,7 +136,7 @@ def build_request(args, case: dict, clients: list[dict], consent: str, user: str
 def describe(body: dict) -> None:
     """Which fields carry a value, without showing any value (codes are shown)."""
     case, client = body["case"], (body["case"]["clients"] or [{}])[0]
-    codes = {"cat_id_1", "contact_sex_id", "contact_location_id_2"}
+    codes = {*CATEGORY_LEVELS, "contact_sex_id", "contact_location_id_2"}
 
     def show(name, value):
         if name in codes:
@@ -158,9 +164,17 @@ def gateway(method: str, url: str, key: str, body: dict | None = None, idem: str
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
-            return response.status, json.loads(response.read() or b"{}")
+            return response.status, _json(response.read())
     except urllib.error.HTTPError as exc:
-        return exc.code, json.loads(exc.read() or b"{}")
+        return exc.code, _json(exc.read())
+
+
+def _json(raw: bytes) -> dict:
+    """The body as JSON, or {} for an empty or non-JSON body (an HTML error page from a proxy)."""
+    try:
+        return json.loads(raw or b"{}")
+    except ValueError:
+        return {}
 
 
 def read_ids(ids: list[str], ids_file: str | None) -> list[str]:
@@ -263,7 +277,9 @@ def send_case(base: str, key: str, case_id: str, body: dict) -> bool:
         if last in TERMINAL:
             break
         time.sleep(1)
-    return True
+    else:
+        print("  still not settled after 120 s; follow it with GET " + answer["status_url"])
+    return last == "delivered"
 
 
 def main() -> None:

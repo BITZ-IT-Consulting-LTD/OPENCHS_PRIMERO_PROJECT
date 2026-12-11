@@ -17,8 +17,8 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from primero.client import PrimeroClient
-from primero.client.errors import PrimeroError
 from primero.enums import OperationStatus
+from primero.management.actors import actor_name
 from primero.mapping.config import MappingConfigError, get_mapping
 from primero.models import Operation
 from primero.services import operator_actions as ops
@@ -41,7 +41,9 @@ class Command(BaseCommand):
         def common(p, reasons, with_reason=True):
             if with_reason:
                 p.add_argument("--reason", required=True, choices=[str(r) for r in reasons])
-            p.add_argument("--actor", default="cli", help="Name recorded in the audit trail (default: cli).")
+            p.add_argument(
+                "--actor", "--by", dest="actor", help="Name recorded in the audit trail (default: the OS user)."
+            )
             p.add_argument("--dry-run", action="store_true", help="Check and report; change nothing.")
 
         retry = sub.add_parser("retry", help="Re-queue failed or needs_action operations.")
@@ -59,6 +61,7 @@ class Command(BaseCommand):
         common(verify, (), with_reason=False)
 
     def handle(self, *args, **opts):
+        opts["actor"] = actor_name(opts.get("actor"))
         action = opts["action"]
         if action == "retry":
             self._retry(opts)
@@ -109,15 +112,7 @@ class Command(BaseCommand):
         except (MappingConfigError, OSError):
             raise CommandError("The mapping file is not valid.") from None
         client = PrimeroClient.from_settings()
-        try:
-            report = verification.verify_since(client, cfg, opts["since"], opts["actor"], dry_run=opts["dry_run"])
-        except PrimeroError as exc:
-            raise CommandError(f"Primero could not be read: {type(exc).__name__} ({exc.error_class})") from None
-        finally:
-            try:
-                client.logout()
-            except Exception:  # best effort; the token expires anyway
-                pass
+        report = verification.verify_since(client, cfg, opts["since"], opts["actor"], dry_run=opts["dry_run"])
         for op_id, ref, outcome in report.mismatches:
             self.stdout.write(f"{outcome}  {ref} {op_id}")
         self.stdout.write(

@@ -6,7 +6,24 @@ engine, so they are defined once.
 
 import re
 
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework import serializers
+
+
+class UtcOffsetDateTimeField(serializers.DateTimeField):
+    """An ISO 8601 timestamp that states its offset (`Z` or `+02:00`). A naive one is refused, never read as UTC."""
+
+    def to_internal_value(self, value):
+        if isinstance(value, str):
+            try:
+                parsed = parse_datetime(value.strip())
+            except ValueError:
+                parsed = None
+            if parsed is not None and timezone.is_naive(parsed):
+                raise serializers.ValidationError("timezone_required", code="timezone_required")
+        return super().to_internal_value(value)
+
 
 ABR_ID = re.compile(r"^[01]\d{5}[12]\d{5}$")
 IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9_-]{8,100}$")
@@ -23,7 +40,7 @@ class ReferralEnvelopeSerializer(serializers.Serializer):
     openchs_referral_id = serializers.CharField(max_length=64)
     service_code = serializers.CharField(max_length=64)
     initiated_by = serializers.CharField(max_length=150)
-    confirmed_at = serializers.DateTimeField()
+    confirmed_at = UtcOffsetDateTimeField()
     emergency = serializers.BooleanField(default=False)
     partial = serializers.BooleanField(default=False)
     reporter_anonymous = serializers.BooleanField()
@@ -66,3 +83,12 @@ class SendUpdateSerializer(serializers.Serializer):
     update = UpdateEnvelopeSerializer()
     consent = ConsentSerializer(required=False)
     case = serializers.DictField()
+
+
+class ConsentDecisionSerializer(serializers.Serializer):
+    """POST /referrals/{ref}/consent: a consent decision recorded after the referral (design 6.3)."""
+
+    status = serializers.ChoiceField(["given", "declined", "withdrawn"])
+    lawful_basis = serializers.ChoiceField(["consent", "vital_interests"])
+    supervisor_authorised_by = serializers.CharField(max_length=150, required=False, allow_null=True, allow_blank=True)
+    recorded_by = serializers.CharField(max_length=150)

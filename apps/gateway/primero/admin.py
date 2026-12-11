@@ -1,8 +1,9 @@
 """Operator admin (System Design Document, section 8.10).
 
 Read-only and metadata only: no view shows a payload, a narrative or any other case
-content. Access needs staff status plus membership of the `primero-operators` group.
-Opening an operation is recorded in the audit trail.
+content. Access needs staff status plus a group: `primero-viewers` may look only;
+`primero-operators` may also run the audited actions. Opening an operation is recorded
+in the audit trail.
 """
 
 from django import forms
@@ -29,7 +30,8 @@ from .models import (
 )
 from .services import operator_actions as ops
 
-OPERATOR_GROUP = "primero-operators"
+OPERATOR_GROUP = "primero-operators"  # view and act
+VIEWER_GROUP = "primero-viewers"  # view only
 
 admin.site.site_header = "OPENCHS Child Helpline gateway"
 admin.site.site_title = "Gateway admin"
@@ -52,6 +54,12 @@ def is_operator(user) -> bool:
     if not (user.is_active and user.is_staff):
         return False
     return user.is_superuser or user.groups.filter(name=OPERATOR_GROUP).exists()
+
+
+def can_view(user) -> bool:
+    if not (user.is_active and user.is_staff):
+        return False
+    return user.is_superuser or user.groups.filter(name__in=(OPERATOR_GROUP, VIEWER_GROUP)).exists()
 
 
 def status_badge(status: str):
@@ -132,10 +140,10 @@ class ReadOnlyOperatorAdmin(admin.ModelAdmin):
     """Operators may look; changes go through audited actions only."""
 
     def has_module_permission(self, request):
-        return is_operator(request.user)
+        return can_view(request.user)
 
     def has_view_permission(self, request, obj=None):
-        return is_operator(request.user)
+        return can_view(request.user)
 
     def has_add_permission(self, request):
         return False
@@ -156,7 +164,7 @@ class ReadOnlyInline(admin.TabularInline):
     show_change_link = False
 
     def has_view_permission(self, request, obj=None):
-        return is_operator(request.user)
+        return can_view(request.user)
 
     def has_add_permission(self, request, obj=None):
         return False
@@ -303,7 +311,9 @@ class OperationAdmin(ReadOnlyOperatorAdmin):
                 else []
             ),
         }
-        return self._change_view(request, object_id, form_url, extra_context)
+        if can_view(request.user) and Operation.objects.filter(pk=object_id).exists():
+            record("admin_viewed", ActorType.OPERATOR, request.user.get_username(), operation=object_id)
+        return super().change_view(request, object_id, form_url, extra_context)
 
     @admin.action(description="Retry now (failed, retry wait or retryable Needs Action)", permissions=["operate"])
     def retry_now(self, request, queryset):
@@ -361,11 +371,6 @@ class OperationAdmin(ReadOnlyOperatorAdmin):
             rows,
         )
 
-    def _change_view(self, request, object_id, form_url, extra_context):
-        if is_operator(request.user) and Operation.objects.filter(pk=object_id).exists():
-            record("admin_viewed", ActorType.OPERATOR, request.user.get_username(), operation=object_id)
-        return super().change_view(request, object_id, form_url, extra_context)
-
 
 @admin.register(Referral)
 class ReferralAdmin(ReadOnlyOperatorAdmin):
@@ -394,6 +399,10 @@ class ReferralAdmin(ReadOnlyOperatorAdmin):
         "primero_case_uuid",
         "primero_case_display_id",
         "parent_referral",
+        "progress_referral_status",
+        "progress_case_status",
+        "progress_changed_at",
+        "progress_checked_at",
         "created_by",
         "created_at",
         "updated_at",
@@ -447,11 +456,22 @@ class AuditEventAdmin(ReadOnlyOperatorAdmin):
 
 @admin.register(ClientCredential)
 class ClientCredentialAdmin(ReadOnlyOperatorAdmin):
-    """Key hashes are never shown; keys are issued and revoked by management command."""
+    """Key hashes and callback secrets are never shown; keys and callbacks are managed by command."""
 
     list_display = ("name", "key_prefix", "is_active", "created_at", "last_used_at", "revoked_at")
     list_filter = ("is_active",)
-    readonly_fields = ("name", "key_prefix", "allowed_ips", "is_active", "created_at", "last_used_at", "revoked_at")
+    fields = (
+        "name",
+        "key_prefix",
+        "allowed_ips",
+        "is_active",
+        "created_at",
+        "last_used_at",
+        "revoked_at",
+        "callback_enabled",
+        "callback_url",
+    )
+    readonly_fields = fields
 
 
 @admin.register(WorkerHeartbeat)

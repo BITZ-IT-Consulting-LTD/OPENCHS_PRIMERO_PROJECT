@@ -4,8 +4,8 @@ import pytest
 import yaml
 from django.conf import settings
 
-from primero.mapping.config import MappingConfigError, get_mapping, load_mapping
-from primero.mapping.engine import build_create, resolve_path
+from primero.mapping.config import MappingConfigError, load_mapping
+from primero.mapping.engine import build_create, build_update, resolve_path
 
 from .factories import referral_body
 
@@ -15,7 +15,7 @@ REF = "LSR-TEST"
 
 @pytest.fixture
 def cfg():
-    return get_mapping()
+    return load_mapping(CONFIG_DIR / "mock.mapping.yaml")
 
 
 def issues(result):
@@ -30,7 +30,7 @@ def test_appendix_a_example_maps_to_primero_fields(cfg):
     assert data["name_middle"] == "Child"
     assert data["name_last"] == "Example"
     assert data["sex"] == "female"
-    assert data["age"] == 12 and data["estimated"] is True
+    assert data["age"] == 12 and "estimated" not in data
     assert data["protection_concerns"] == ["physical_abuse"]
     assert data["location_current"] == "LS0107"
     assert data["other_org_reference_no"] == "900001"
@@ -123,7 +123,7 @@ def test_lesotho_mapping_loads_and_blocks_until_approved():
     assert lesotho.active_services() == {}
     result = build_create(referral_body(), lesotho, REF)
     codes = issues(result)
-    assert ("case.narrative", "config_missing_target") in codes
+    assert not [code for code in codes if code[0] == "case.narrative"]  # written as a case note
     assert ("case.clients[0].contact_sex_id", "unmapped_value") in codes  # rows not approved yet
     assert ("referral.service_code", "service_inactive") in codes
 
@@ -148,6 +148,9 @@ def _broken(tmp_path, mutate) -> Path:
         (lambda d: d["case_rules"].append({"target": "status", "source": "case.x", "transform": "trim"}), "protected"),
         (lambda d: d["profiles"]["standard"]["required"].append("abr"), "has no rule"),
         (lambda d: d.pop("never_send"), "never_send"),
+        (lambda d: d["referral"].update(notes_template="Ref {referral_ref} for {child}"), "only the placeholder"),
+        (lambda d: d["referral"].update(notes_template="Ref {referral_ref"), "only the placeholder"),
+        (lambda d: d["referral"].update(notes_template="Referred by the helpline"), "must contain {referral_ref}"),
     ],
 )
 def test_invalid_mapping_is_rejected(tmp_path, mutate, problem):
@@ -168,3 +171,77 @@ def test_openchs_unset_zero_is_never_sent_as_data(cfg):
 def test_openchs_unknown_sex_is_not_mapped(cfg):
     result = build_create(referral_body(client={"contact_sex_id": "0"}), cfg, REF)
     assert issues(result) == {("case.clients[0].contact_sex_id", "required")}
+
+
+# Category levels: OPENCHS sends cat_id_0 (case type) to cat_id_4; the most specific one present is mapped.
+
+
+def test_most_specific_category_level_is_mapped(cfg):
+    body = referral_body(case={"cat_id_1": "999999", "cat_id_2": "362263", "cat_id_3": "0", "cat_id_4": ""})
+    result = build_create(body, cfg, REF)
+    assert result.ok, result.issues
+    assert result.payload_bundle["case"]["data"]["protection_concerns"] == ["physical_abuse"]
+
+
+def test_unmapped_sub_category_takes_its_parents_row(cfg):
+    result = build_create(referral_body(case={"cat_id_1": "362263", "cat_id_2": "362420"}), cfg, REF)
+    assert result.ok, result.issues
+    assert result.payload_bundle["case"]["data"]["protection_concerns"] == ["physical_abuse"]
+
+
+def test_category_with_no_mapped_level_is_held_without_a_fallback(cfg):
+    result = build_create(referral_body(case={"cat_id_1": "999998", "cat_id_2": "999999"}), cfg, REF)
+    assert issues(result) == {("case.cat_id_2", "unmapped_value")}
+
+
+def _with_fallback(tmp_path, approved: bool):
+    def mutate(d):
+        row = {"primero_id": "other", "expected_label": "Other", "approved": approved}
+        d["lookups"]["protection_concern"]["*"] = row
+
+    return load_mapping(_broken(tmp_path, mutate))
+
+
+def test_fallback_row_takes_any_category_nobody_mapped(tmp_path):
+    cfg = _with_fallback(tmp_path, approved=True)
+    result = build_create(referral_body(case={"cat_id_1": "999998", "cat_id_2": "999999"}), cfg, REF)
+    assert result.ok, result.issues
+    assert result.payload_bundle["case"]["data"]["protection_concerns"] == ["other"]
+    # A mapped level still wins over the fallback.
+    mapped = build_create(referral_body(case={"cat_id_1": "362263", "cat_id_2": "999999"}), cfg, REF)
+    assert mapped.payload_bundle["case"]["data"]["protection_concerns"] == ["physical_abuse"]
+
+
+def test_unapproved_fallback_row_is_not_used(tmp_path):
+    cfg = _with_fallback(tmp_path, approved=False)
+    result = build_create(referral_body(case={"cat_id_1": "999999"}), cfg, REF)
+    assert issues(result) == {("case.cat_id_1", "unmapped_value")}
+
+
+def test_fallback_applies_to_single_lookups(tmp_path):
+    def mutate(d):
+        d["lookups"]["sex"]["*"] = {"primero_id": "other", "expected_label": "Other", "approved": True}
+
+    cfg = load_mapping(_broken(tmp_path, mutate))
+    body = referral_body()
+    body["case"]["clients"][0]["contact_sex_id"] = "361947"
+    result = build_create(body, cfg, REF)
+    assert result.ok, result.issues
+    assert result.payload_bundle["case"]["data"]["sex"] == "other"
+
+
+def test_update_may_carry_any_category_level(cfg):
+    body = {
+        "update": {"type": "supplementary_information", "initiated_by": "agent.test01"},
+        "case": {"cat_id_3": "362271"},
+    }
+    result = build_update(body, cfg)
+    assert result.ok, result.issues
+
+
+def test_source_alternatives_must_each_be_a_path(tmp_path):
+    def mutate(d):
+        d["case_rules"].append({"target": "x", "source": "case.a|b", "transform": "trim"})
+
+    with pytest.raises(MappingConfigError):
+        load_mapping(_broken(tmp_path, mutate))

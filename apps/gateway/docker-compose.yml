@@ -1,5 +1,18 @@
-# Local development stack: PostgreSQL, the gateway API and the delivery worker.
-# Usage: cp .env.example .env && docker compose up --build
+# Deployable stack: PostgreSQL, Redis, the gateway API, the delivery worker and an alert scheduler.
+# This file is production-shaped: pinned images, no source mount, ports bound to 127.0.0.1
+# (put a TLS reverse proxy in front: docker-compose.prod.yml adds nginx), production requirements.
+#
+#   Production / staging:  cp .env.example .env  (fill in secrets)  &&
+#                          docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#   Local development:     cp .env.dev.example .env  &&  docker compose up --build
+#                          (docker-compose.override.yml is picked up automatically: source mounted,
+#                           dev requirements, auto-reload, the built-in Primero mock)
+#
+# Database roles: db_roles.sql (deploy/) creates gateway_migrate, gateway_app and gateway_maint.
+# Against a database prepared with it, set DB_USER=gateway_app, DB_PASSWORD, and
+# DB_MIGRATE_USER / DB_MIGRATE_PASSWORD (used only for migrations by entrypoint.sh).
+# The bundled db service creates one owner role from DB_USER; it is for development and
+# small installs, a managed PostgreSQL with those roles is the production target.
 name: primero-gateway
 
 x-gateway: &gateway
@@ -8,13 +21,10 @@ x-gateway: &gateway
   build:
     context: .
     args:
-      REQUIREMENTS: ${REQUIREMENTS:-dev.txt}
+      REQUIREMENTS: ${REQUIREMENTS:-base.txt}
   env_file: .env
   environment:
     DB_HOST: db
-  # Source mounted for development so code changes and generated migrations are shared.
-  volumes:
-    - .:/app
   depends_on:
     db:
       condition: service_healthy
@@ -24,7 +34,7 @@ x-gateway: &gateway
 
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16.15-alpine
     environment:
       POSTGRES_DB: ${DB_NAME:-gateway}
       POSTGRES_USER: ${DB_USER:-gateway}
@@ -41,7 +51,7 @@ services:
   # Short-lived counters for the per-client rate limit only (no queue, no case data),
   # so nothing is persisted and the port is not published.
   redis:
-    image: redis:7.4-alpine
+    image: redis:7.4.12-alpine
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb",
               "--maxmemory-policy", "allkeys-lru"]
     healthcheck:
@@ -53,13 +63,14 @@ services:
 
   backend:
     <<: *gateway
-    # One process (with threads) so the in-memory mock Primero is shared; reload on code changes.
-    command: ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "1", "--threads", "8", "--reload",
-              "--access-logfile", "-", "gateway.wsgi"]
+    # Logging (with redaction) is configured in gunicorn.conf.py.
+    command: ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "3", "gateway.wsgi"]
     ports:
-      - "${GATEWAY_PORT:-8000}:8000"
+      # Loopback only. To publish elsewhere, set GATEWAY_BIND deliberately and put TLS in front.
+      - "${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_PORT:-8000}:8000"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/primero/v1/health')"]
+      # Liveness (database only): a stopped worker must not restart the web process. Readiness is /health.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/primero/v1/health?probe=live')"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -76,6 +87,37 @@ services:
         condition: service_started
     command: ["python", "manage.py", "primero_worker"]
     stop_grace_period: 60s
+
+  # Evaluates the alert rules outside the worker (a dead worker still raises an alert), runs the
+  # display-ID backfill (section 10.6) and verifies the audit chain once a day. The retention purge needs the gateway_maint role and runs in the
+  # `maintenance` service of docker-compose.prod.yml.
+  scheduler:
+    <<: *gateway
+    environment:
+      DB_HOST: db
+      SKIP_MIGRATIONS: "1"
+    depends_on:
+      db:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    command: ["python", "manage.py", "primero_scheduler", "--loop"]
+    stop_grace_period: 15s
+
+  # Sends the optional status callbacks to OPENCHS (section 6.4). Separate from the delivery worker, so a
+  # slow receiver never delays Primero delivery. Idle while no client has the callback enabled.
+  callbacks:
+    <<: *gateway
+    environment:
+      DB_HOST: db
+      SKIP_MIGRATIONS: "1"
+    depends_on:
+      db:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    command: ["python", "manage.py", "primero_callbacks", "--loop"]
+    stop_grace_period: 30s
 
 volumes:
   pgdata:

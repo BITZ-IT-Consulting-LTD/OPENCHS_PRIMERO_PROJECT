@@ -4,6 +4,9 @@ from . import views
 
 urlpatterns = [
     path("_scenario", views.ScenarioView.as_view()),
+    path("_progress", views.ProgressView.as_view()),
+    path("_idp/token", views.IdpTokenView.as_view()),
+    path("primero", views.PrimeroInfoView.as_view()),
     path("tokens", views.TokensView.as_view()),
     path("cases", views.CasesView.as_view()),
     path("cases/<uuid:case_id>", views.CaseDetailView.as_view()),

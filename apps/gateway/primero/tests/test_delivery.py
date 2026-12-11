@@ -9,6 +9,7 @@ from primero.models import Alert, AuditEvent, ClientCredential, GatewayState, Op
 from primero.services.submission import submit_create_referral
 from primero.worker import circuit
 from primero.worker.loop import Worker
+from primero.worker.queue import after
 
 from .factories import create_client_key, referral_body
 
@@ -51,14 +52,15 @@ def test_referral_is_delivered_end_to_end(submit, worker):
     assert op.payload_ciphertext is None
     assert op.referral.linkage_state == "referred"
     case_uuid = str(op.referral.primero_case_uuid)
-    assert op.referral.primero_case_display_id == case_uuid[:7]
 
     case = store.get_case(case_uuid)
+    assert op.referral.primero_case_display_id == case["case_id_display"]
     assert case["data"]["name_first"] == "Test"
     assert case["referrals"][0]["transitioned_to"] == "mock.case.worker"
     assert store.case_count() == 1
     assert list(op.attempts.order_by("id").values_list("step", "outcome")) == [
         ("create_case", "ok"),
+        ("refer", "ok"),  # the read of the referral list before sending
         ("refer", "ok"),
         ("fetch_display_id", "ok"),
     ]
@@ -99,13 +101,14 @@ def test_timeout_before_commit_is_resent_after_check(submit, worker):
 
 
 def test_transient_failure_retries_on_schedule(submit, worker):
-    store.set_scenario("unavailable_n:1")
+    store.set_scenario("rate_limited")
     op = submit()
     worker.tick()
     op = reload(op)
     assert op.status == "retry_wait" and op.retries_used == 1
     assert worker.tick() == 0  # not due yet
 
+    store.set_scenario("ok_204")
     make_due()
     worker.tick()
     assert reload(op).status == "delivered"
@@ -113,7 +116,7 @@ def test_transient_failure_retries_on_schedule(submit, worker):
 
 def test_retry_budget_exhausted_marks_failed(submit, worker, settings):
     settings.PRIMERO = {**settings.PRIMERO, "CIRCUIT_THRESHOLD": 100}
-    store.set_scenario("unavailable_n:1000")
+    store.set_scenario("rate_limited")
     op = submit()
     for _ in range(5):
         make_due()
@@ -130,7 +133,7 @@ def test_validation_refusal_needs_action(submit, worker):
     worker.tick()
     op = reload(op)
     assert op.status == "needs_action"
-    assert (op.needs_action_code, op.needs_action_detail) == ("validation", "name_first")
+    assert (op.needs_action_code, op.needs_action_detail) == ("validation", "/name_first")
 
 
 def test_refused_referral_keeps_the_created_case(submit, worker):
@@ -145,7 +148,15 @@ def test_refused_referral_keeps_the_created_case(submit, worker):
 def test_existing_case_with_our_reference_continues(submit, worker):
     """DD-05: after a gateway restore, the same UUID meets a 409 and delivery continues."""
     op = submit()
-    store.create_case(str(op.referral.primero_case_uuid), {"other_org_reference_no": "900001"})
+    store.create_case(
+        str(op.referral.primero_case_uuid),
+        {
+            "module_id": "primeromodule-cp",
+            "other_org_reference_no": "900001",
+            "consent_for_services": True,
+            "disclosure_other_orgs": True,
+        },
+    )
     worker.tick()
     assert reload(op).status == "delivered"
     assert store.case_count() == 1
@@ -165,7 +176,7 @@ def test_outage_pauses_sending_without_using_retries(submit, worker, settings):
     op = submit()
     worker.tick()
     op = reload(op)
-    assert op.status == "retry_wait" and op.retries_used == 0
+    assert op.status == "unresolved" and op.retries_used == 0  # a 503 on a POST is uncertain
     assert circuit.current_state() == "open"
     assert Outage.objects.filter(closed_at__isnull=True).count() == 1
 
@@ -184,7 +195,7 @@ def test_outage_pauses_sending_without_using_retries(submit, worker, settings):
 
 def test_expired_lease_becomes_unresolved(submit, worker):
     op = submit()
-    Operation.objects.filter(id=op.id).update(status="sending", lease_owner="dead-worker", lease_until=Now())
+    Operation.objects.filter(id=op.id).update(status="sending", lease_owner="dead-worker", lease_until=after(-3600))
     worker.tick()  # sweeps the lease, then reconciles (case not found) and delivers
     op = reload(op)
     assert op.status == "delivered"

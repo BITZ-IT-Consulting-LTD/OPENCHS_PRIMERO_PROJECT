@@ -20,7 +20,7 @@
 
 {% block content %}
 <div class="gw-banner" style="background: {% if ready %}#15803d{% else %}#b91c1c{% endif %}">
-  {% if ready %}Ready to accept referrals{% else %}Not ready: intake is refused until the failed checks below pass{% endif %}
+  {% if ready %}Ready to accept referrals{% else %}Not ready: see the failed checks below (database, mapping, secrets or worker){% endif %}
 </div>
 
 <div class="gw-grid">

@@ -5,6 +5,7 @@ import io
 import re
 
 from django.core.management import call_command
+from django.utils.dateparse import parse_datetime
 
 BASE_REFERRAL = {
     "referral": {
@@ -46,7 +47,12 @@ def referral_body(referral=None, case=None, client=None) -> dict:
     """A valid Create Referral body, with optional overrides merged into each part."""
     body = copy.deepcopy(BASE_REFERRAL)
     body["referral"].update(referral or {})
+    if isinstance(body["referral"].get("confirmed_at"), str):  # the service takes the parsed datetime
+        body["referral"]["confirmed_at"] = parse_datetime(body["referral"]["confirmed_at"])
     body["case"].update(case or {})
+    if "openchs_referral_id" in (referral or {}) and "id" not in (case or {}):
+        # A different referral id stands for a different helpline case (one live referral per case).
+        body["case"]["id"] = "C-" + body["referral"]["openchs_referral_id"]
     if client is not None:
         body["case"]["clients"][0].update(client)
     return body

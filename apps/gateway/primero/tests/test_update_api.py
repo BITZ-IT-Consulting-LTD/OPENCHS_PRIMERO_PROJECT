@@ -43,7 +43,14 @@ def send(api, ref, body, key="upd-key-0001"):
 def test_update_is_accepted_and_queued(api, ref):
     response = send(api, ref, update_body())
     assert response.status_code == 202
-    assert set(response.json()) == {"operation_id", "referral_ref", "status", "status_url"}
+    assert set(response.json()) == {
+        "operation_id",
+        "referral_ref",
+        "status",
+        "business_status",
+        "progress",
+        "status_url",
+    }
     op = Operation.objects.get(type="send_update")
     assert op.step == "patch" and op.update_type == "supplementary_information"
     payload = cipher().decrypt(op.payload_ciphertext, op.payload_key_id)

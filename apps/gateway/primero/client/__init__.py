@@ -4,6 +4,14 @@ Takes and returns plain data; knows nothing about Django models.
 """
 
 from .api import CreateResult, PrimeroClient
-from .auth import TokenProvider
+from .auth import Authenticator, BasicAuth, BearerAuth, SessionAuth, build_authenticator
 
-__all__ = ["CreateResult", "PrimeroClient", "TokenProvider"]
+__all__ = [
+    "Authenticator",
+    "BasicAuth",
+    "BearerAuth",
+    "CreateResult",
+    "PrimeroClient",
+    "SessionAuth",
+    "build_authenticator",
+]

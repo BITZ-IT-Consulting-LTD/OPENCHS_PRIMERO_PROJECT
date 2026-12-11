@@ -5,12 +5,13 @@ import io
 
 import pytest
 from django.core.management import CommandError, call_command
+from django.utils import timezone
 
 from primero.health import health_status
 from primero.mapping import drift
 from primero.mapping.config import Rule, get_mapping
 from primero.mock_primero import config_data, store
-from primero.models import Alert, AuditEvent, ClientCredential, Operation
+from primero.models import Alert, AuditEvent, ClientCredential, Operation, WorkerHeartbeat
 from primero.services.submission import submit_create_referral
 from primero.worker.loop import Worker
 
@@ -52,7 +53,7 @@ def test_mock_mapping_matches_mock_primero(cfg):
     report = drift.check(cfg, schema(), config_data.RECIPIENTS)
     assert report.ok, report.errors
     assert report.warnings == []
-    assert report.counts == {"fields_checked": 17, "lookup_rows_checked": 6, "services_checked": 5}
+    assert report.counts == {"fields_checked": 16, "lookup_rows_checked": 6, "services_checked": 5}
 
 
 def test_changed_label_on_approved_row_blocks(cfg):
@@ -112,31 +113,35 @@ def test_drift_blocks_sending_until_a_check_passes(make_client, cfg):
     client = make_client()
     store.set_scenario("lookup_label_changed")
     assert not drift.run_check(client, cfg, actor="test").ok
-    assert drift.sending_blocked()
+    assert drift.blocking_findings()
+    assert not drift.sending_blocked()  # an option finding holds only the operations that use it (8.4.5)
     assert health_status()[1]["drift"] == "blocked"
     assert Alert.objects.get(dedup_key="config_drift").resolved_at is None
     assert AuditEvent.objects.filter(event_type="config_drift").count() == 1
 
     store.set_scenario("ok_204")
     assert drift.run_check(client, cfg, actor="test").ok
-    assert not drift.sending_blocked()
+    assert not drift.blocking_findings()
     assert Alert.objects.get(dedup_key="config_drift").resolved_at is not None
     assert AuditEvent.objects.filter(event_type="config_loaded", data__reason_code="drift_cleared").exists()
 
 
-def test_worker_claims_nothing_while_drift_blocks(make_client, settings):
+def test_worker_holds_an_operation_that_uses_the_drifted_option(make_client, settings):
     settings.PRIMERO = {**settings.PRIMERO, "DRIFT_CHECK_MINUTES": 60}
     create_client_key()
     submit_create_referral(ClientCredential.objects.get(), "drift-key-0001", referral_body())
     worker = Worker(poll_seconds=0.1, client=make_client(read_timeout=1))
 
     store.set_scenario("lookup_label_changed")
-    assert worker.tick() == 0
-    assert Operation.objects.get().status == "queued"
+    assert worker.tick() == 1  # claimed, found affected before any call, held
+    op = Operation.objects.get()
+    assert op.status == "needs_action" and op.needs_action_code == "mapping_drift"
+    assert store.requests_made("POST") == []
 
     store.set_scenario("ok_204")
-    assert worker.tick() == 0  # the hourly job is not due again yet: still blocked
+    assert worker.tick() == 0  # the hourly job is not due again yet: still held
     drift.run_check(make_client(), get_mapping(), actor="operator")
+    assert Operation.objects.get().status == "queued"
     assert worker.tick() == 1
     assert Operation.objects.get().status == "delivered"
 
@@ -162,6 +167,8 @@ def test_unreachable_primero_keeps_previous_result(make_client, cfg, settings):
 
 
 def test_primero_check_drift(live_primero):
+    now = timezone.now()
+    WorkerHeartbeat.objects.create(worker_id="w-test", hostname="h", started_at=now, last_seen_at=now)
     out = io.StringIO()
     call_command("primero_check", "--drift", stdout=out)
     assert '"drift": "ok"' in out.getvalue()
@@ -169,7 +176,7 @@ def test_primero_check_drift(live_primero):
     store.set_scenario("lookup_label_changed")
     with pytest.raises(CommandError):
         call_command("primero_check", "--drift", stdout=io.StringIO())
-    assert drift.sending_blocked()
+    assert drift.blocking_findings()
 
 
 def test_discover_writes_fields_options_and_draft_rows(live_primero, tmp_path):

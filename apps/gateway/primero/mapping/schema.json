@@ -103,7 +103,7 @@
           },
           "source": {
             "type": "string",
-            "pattern": "^(case|referral)\\."
+            "pattern": "^(case|referral)\\.[^|]+(\\|(case|referral)\\.[^|]+)*$"
           },
           "transform": {
             "type": "string",
@@ -149,6 +149,19 @@
                 },
                 "approved": {
                   "type": "boolean"
+                },
+                "approved_by": {
+                  "type": "string"
+                },
+                "approved_on": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+                },
+                "ministry_ref": {
+                  "type": "string"
+                },
+                "note": {
+                  "type": "string"
                 }
               },
               "additionalProperties": false
@@ -265,13 +278,21 @@
           }
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "Operations-owned tuning; not part of the Ministry-approved content."
     },
     "flags": {
       "type": "object",
       "additionalProperties": {
         "type": "boolean"
       }
+    },
+    "reporter_targets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true
     }
   }
 }

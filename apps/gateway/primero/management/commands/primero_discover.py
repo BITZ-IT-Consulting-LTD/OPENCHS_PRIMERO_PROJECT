@@ -58,8 +58,6 @@ class Command(BaseCommand):
             schema, recipients = drift.fetch_schema(client, module_id)
         except PrimeroError as exc:
             raise CommandError(f"could not read the Primero configuration: {type(exc).__name__}") from None
-        finally:
-            client.logout()
 
         report = "\n".join(self._report(schema, recipients, module_id, cfg))
         if out:
@@ -123,7 +121,7 @@ class Command(BaseCommand):
         if recipients is None:
             lines += ["Not readable with this account.", ""]
         else:
-            lines += table(["User name", "Agency"], ((r.get("user_name"), r.get("agency_id")) for r in recipients))
+            lines += table(["User name", "Agency"], ((r.get("user_name"), r.get("agency")) for r in recipients))
 
         if cfg is not None:
             lines += self._drafts(schema, recipients, cfg)

@@ -35,9 +35,42 @@ ALLOWED_DATA_KEYS = frozenset(
         "service_code",
         "count",
         "window_start",
-        "window_end",
         "duration_seconds",
         "last_purged_hash",
+        # Consent and lawful-basis decision: metadata only, never case content.
+        "consent_status",
+        "previous_consent_status",
+        "lawful_basis",
+        "authorised_by",
+        "recorded_by",
+        "emergency",
+        "partial",
+        "supervisor_consulted",
+        "confirmed_at",
+        "initiated_by",
+        "openchs_client",
+        "cancelled_count",
+        "partial_missing_count",
+        "partial_missing_targets",
+        "fields",
+        # Configuration, security and retention events: counts and short codes only.
+        "client_prefix",
+        "rows_added",
+        "rows_removed",
+        "rows_changed",
+        "approved_by",
+        "purged_operations",
+        "purged_payloads",
+        "purged_audit_events",
+        "rotated_payloads",
+        "rotated_callback_secrets",
+        "retries_reset",
+        "failures_seen",
+        "client_name",
+        "url_host",
+        # Case progress read from Primero (section 8.12): statuses only.
+        "referral_status",
+        "case_status",
     }
 )
 
@@ -56,6 +89,7 @@ EVENT_TYPES = frozenset(
         "needs_action",
         "failed",
         "requeued_after_outage",
+        "requeued_after_drift",
         "manual_retry",
         "revalidated",
         "verification_mismatch",
@@ -69,10 +103,27 @@ EVENT_TYPES = frozenset(
         "client_key_created",
         "client_key_revoked",
         "admin_viewed",
+        "consent_recorded",
         "purge_run",
         "purge_checkpoint",
+        "auth_failed",
+        "admin_login_failed",
+        "payload_keys_rotated",
+        "operator_created",
+        "outage_recovered",
+        "callback_enabled",
+        "callback_secret_rotated",
+        "callback_disabled",
+        "callback_secrets_reencrypted",
+        "progress_changed",
     }
 )
+
+
+def allow_purge() -> None:
+    """Let the current transaction delete audit rows (purge job only; see migration 0003)."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT set_config('primero.audit_purge', 'on', true)")
 
 
 def record(event_type, actor_type, actor_id, *, referral=None, operation=None, data=None) -> AuditEvent:

@@ -1,7 +1,7 @@
 import pytest
 from django.core.cache import cache
 
-from primero.client import PrimeroClient, TokenProvider
+from primero.client import BasicAuth, PrimeroClient, SessionAuth
 from primero.client.auth import Credentials
 from primero.client.http import HttpConfig, PrimeroHttp
 from primero.mock_primero import store
@@ -17,19 +17,33 @@ def mock_primero_state():
 
 
 @pytest.fixture(autouse=True)
+def progress_off(settings):
+    """Case progress (section 8.12) is off unless a test turns it on, whatever the local .env says."""
+    settings.PRIMERO = {**settings.PRIMERO, "PROGRESS_ENABLED": False, "PROGRESS_MINUTES": 60}
+
+
+@pytest.fixture(autouse=True)
 def empty_cache():
+    from primero import security
+
     cache.clear()
+    security._local.clear()  # in-process failure counters used while the cache is down
     yield
     cache.clear()
+    security._local.clear()
 
 
 @pytest.fixture
 def make_client(live_server):
-    """Build a real PrimeroClient pointed at the mock served by a live test server."""
+    """Build a real PrimeroClient pointed at the mock served by a live test server.
 
-    def build(read_timeout=5, base_url=None, renew_margin=600):
+    `mode` is "basic" (default) or "session"; `credentials` overrides the synthetic account.
+    """
+
+    def build(read_timeout=5, base_url=None, mode="basic", credentials=None, pause_seconds=1800):
         http = PrimeroHttp(HttpConfig(base_url=base_url or live_server.url + MOCK_PATH, read_timeout=read_timeout))
-        tokens = TokenProvider(http, Credentials("gateway-test", "synthetic"), renew_margin)
-        return PrimeroClient(http, tokens)
+        creds = credentials or Credentials("gateway-test", "synthetic")
+        auth = BasicAuth(creds, pause_seconds) if mode == "basic" else SessionAuth(http, creds, pause_seconds)
+        return PrimeroClient(http, auth)
 
     return build

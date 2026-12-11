@@ -2,10 +2,11 @@ import json
 
 from django.core.management.base import BaseCommand, CommandError
 
-from primero.audit.verify import verify_chain
+from primero.audit.verify import verify_and_alert
 from primero.client import PrimeroClient
 from primero.client.errors import PrimeroError
 from primero.health import health_status
+from primero.management.actors import actor_name
 from primero.mapping import drift
 from primero.mapping.config import get_mapping, mapping_ready
 
@@ -31,7 +32,7 @@ class Command(BaseCommand):
         else:
             checks["mapping_error"] = mapping_error
         if opts["audit"] or opts["all"]:
-            report = verify_chain()
+            report = verify_and_alert()
             checks["audit_chain"] = "ok" if report.ok else f"broken at event {report.first_broken_id}: {report.reason}"
             checks["audit_events_checked"] = report.events_checked
             ready = ready and report.ok
@@ -44,12 +45,10 @@ class Command(BaseCommand):
     def _drift(self, checks: dict) -> bool:
         client = PrimeroClient.from_settings()
         try:
-            report = drift.run_check(client, get_mapping(), actor="cli")
+            report = drift.run_check(client, get_mapping(), actor=actor_name(None))
         except PrimeroError as exc:
             checks["drift"] = f"not run: {type(exc).__name__} ({exc.error_class})"
             return False
-        finally:
-            client.logout()
         checks["drift"] = "ok" if report.ok else "blocked"
         checks["drift_counts"] = report.counts
         checks["drift_errors"] = [f"{f.code}: {f.subject} ({f.detail})" for f in report.errors]

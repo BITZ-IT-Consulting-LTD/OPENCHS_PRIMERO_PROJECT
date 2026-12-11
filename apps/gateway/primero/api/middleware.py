@@ -25,9 +25,17 @@ class RequestIdMiddleware:
     @staticmethod
     def _too_large(request):
         """Refuse an oversized body from its declared length (section 6), in the error envelope."""
+        if not request.path.startswith("/api/primero/"):
+            return None
+        if "chunked" in request.META.get("HTTP_TRANSFER_ENCODING", "").lower():
+            # No declared length to check and the body would be ignored: refuse instead of guessing.
+            return RequestIdMiddleware._refuse(request, 411, "length_required")
         length = request.META.get("CONTENT_LENGTH") or "0"
-        if request.path.startswith("/api/primero/") and length.isdigit():
-            if int(length) > settings.DATA_UPLOAD_MAX_MEMORY_SIZE:
-                error = {"code": "payload_too_large", "message": MESSAGES["payload_too_large"]}
-                return JsonResponse({"error": {**error, "request_id": request.request_id}}, status=413)
-        return None
+        if length.isdigit() and int(length) > settings.DATA_UPLOAD_MAX_MEMORY_SIZE:
+            return RequestIdMiddleware._refuse(request, 413, "payload_too_large")
+        return None  # the parser enforces the same limit on the bytes it reads
+
+    @staticmethod
+    def _refuse(request, status, code):
+        error = {"code": code, "message": MESSAGES[code], "request_id": request.request_id}
+        return JsonResponse({"error": error}, status=status)

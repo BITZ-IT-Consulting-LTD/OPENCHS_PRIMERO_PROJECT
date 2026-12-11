@@ -25,7 +25,14 @@ class PayloadCipher:
             key_id, sep, key = entry.partition(":")
             if not sep or not key_id.isdigit():
                 raise ImproperlyConfigured("PRIMERO_PAYLOAD_KEYS entries must look like '<id>:<fernet key>'")
-            keys[int(key_id)] = Fernet(key.encode())
+            if int(key_id) in keys:
+                raise ImproperlyConfigured(f"PRIMERO_PAYLOAD_KEYS lists key id {int(key_id)} more than once")
+            try:
+                keys[int(key_id)] = Fernet(key.encode())
+            except ValueError:  # not 32 url-safe base64 bytes; the message never echoes the key
+                raise ImproperlyConfigured(
+                    f"PRIMERO_PAYLOAD_KEYS key {int(key_id)} is not a valid Fernet key"
+                ) from None
             order.append(int(key_id))
         if not order:
             raise ImproperlyConfigured("PRIMERO_PAYLOAD_KEYS is not set")

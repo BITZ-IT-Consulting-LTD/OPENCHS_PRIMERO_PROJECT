@@ -8,6 +8,7 @@
 """
 
 import os
+import re
 import time
 import uuid
 
@@ -38,3 +39,12 @@ def _ulid() -> str:
     """26-character ULID: 48-bit millisecond timestamp and 80 random bits, Crockford base32."""
     value = (int(time.time() * 1000) << 80) | int.from_bytes(os.urandom(10), "big")
     return "".join(_CROCKFORD[(value >> shift) & 0x1F] for shift in range(125, -1, -5))
+
+
+def gateway_notes_pattern(template: str) -> re.Pattern | None:
+    """The notes template as a regex that accepts any gateway referral_ref (`LSR-` + ULID)."""
+    if "{referral_ref}" not in template:
+        return None
+    before, _, after_ref = template.strip().partition("{referral_ref}")
+    ref = re.escape(REFERRAL_REF_PREFIX) + r"[0-9A-HJKMNP-TV-Z]{26}"
+    return re.compile(re.escape(before) + ref + re.escape(after_ref))

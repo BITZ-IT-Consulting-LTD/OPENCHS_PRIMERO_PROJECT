@@ -2,6 +2,7 @@ import logging
 import uuid
 
 import pytest
+from django.db import transaction
 
 from primero.audit import writer as audit
 from primero.audit.chain import GENESIS_HASH
@@ -40,10 +41,35 @@ def test_tampering_is_detected():
     tampered = audit.record("delivered", "system", "worker-1", data={"status": "delivered"})
     audit.record("purge_run", "system", "worker-1", data={"count": 0})
 
-    AuditEvent.objects.filter(pk=tampered.pk).update(data={"status": "failed"})
+    with transaction.atomic():
+        audit.allow_purge()  # the trigger refuses this otherwise (see test_audit_table_is_append_only)
+        AuditEvent.objects.filter(pk=tampered.pk).update(data={"status": "failed"})
     report = verify_chain()
     assert not report.ok
     assert report.first_broken_id == tampered.pk
+
+
+def test_a_broken_chain_opens_the_alert_and_a_whole_one_resolves_it():
+    from primero.audit.verify import ALERT_KEY, verify_and_alert
+    from primero.models import Alert
+
+    audit.record("operation_queued", "client", "openchs-test", data={"status": "queued"})
+    tampered = audit.record("delivered", "system", "worker-1", data={"status": "delivered"})
+    assert verify_and_alert().ok and not Alert.objects.filter(dedup_key=ALERT_KEY).exists()
+
+    with transaction.atomic():
+        audit.allow_purge()
+        AuditEvent.objects.filter(pk=tampered.pk).update(data={"status": "failed"})
+    assert not verify_and_alert().ok
+    alert = Alert.objects.get(dedup_key=ALERT_KEY, resolved_at__isnull=True)
+    assert alert.kind == "audit_chain_broken"
+
+    with transaction.atomic():
+        audit.allow_purge()
+        AuditEvent.objects.filter(pk=tampered.pk).update(data={"status": "delivered"})
+    assert verify_and_alert().ok
+    alert.refresh_from_db()
+    assert alert.resolved_at is not None
 
 
 @pytest.mark.parametrize(

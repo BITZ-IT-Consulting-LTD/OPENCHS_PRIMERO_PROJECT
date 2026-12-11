@@ -5,8 +5,14 @@ A transform never invents a value. A value it cannot convert raises
 """
 
 import re
+import unicodedata
 import uuid
 from datetime import UTC, date, datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+DEFAULT_DATE_ZONE = "Africa/Maseru"  # the Lesotho mapping; a rule may name another with `epoch_or_iso_to_date:<zone>`
+EARLIEST_DATE = date(1900, 1, 1)
+KEEP_WHITESPACE = (chr(9), chr(10), chr(13))  # tab, line feed, carriage return
 
 
 class UnmappedValue(Exception):
@@ -25,8 +31,14 @@ def parse_transform(spec: str) -> tuple[str, str | None]:
     return name, (arg if sep else None)
 
 
+def clean_text(value: str) -> str:
+    """NFC-normalised, with control characters (NUL, escapes, lone surrogates) removed; ordinary whitespace stays."""
+    value = unicodedata.normalize("NFC", value)
+    return "".join(ch for ch in value if ch in KEEP_WHITESPACE or unicodedata.category(ch) not in ("Cc", "Cs"))
+
+
 def _text(raw) -> str:
-    return str(raw).strip()
+    return "" if raw is None else clean_text(str(raw)).strip()
 
 
 def trim(raw, arg, cfg):
@@ -38,7 +50,8 @@ def _name_parts(raw) -> list[str]:
 
 
 def split_first(raw, arg, cfg):
-    return _name_parts(raw)[0]
+    parts = _name_parts(raw)
+    return parts[0] if parts else None
 
 
 def split_middle(raw, arg, cfg):
@@ -51,25 +64,38 @@ def split_last(raw, arg, cfg):
     return parts[-1] if len(parts) > 1 else None
 
 
+def date_zone(arg: str | None) -> ZoneInfo:
+    return ZoneInfo(arg or DEFAULT_DATE_ZONE)
+
+
 def epoch_or_iso_to_date(raw, arg, cfg):
+    """A calendar date. An epoch is the instant of local midnight in the rule's time zone (default
+    Africa/Maseru), so it is read as that zone's date, not UTC's; an ISO string keeps its literal date.
+    A date in the future or before 1900 is refused."""
     text = _text(raw)
     try:
-        if re.fullmatch(r"\d{9,11}", text):
-            return datetime.fromtimestamp(int(text), tz=UTC).date().isoformat()
-        return date.fromisoformat(text[:10]).isoformat()
-    except (ValueError, OverflowError):
+        zone = date_zone(arg)
+        if re.fullmatch(r"[0-9]{9,11}", text):
+            result = datetime.fromtimestamp(int(text), tz=UTC).astimezone(zone).date()
+        else:
+            result = date.fromisoformat(text[:10])
+        today = datetime.now(zone).date()
+    except (ValueError, OverflowError, OSError, ZoneInfoNotFoundError):
         raise InvalidValue("invalid_date") from None
+    if result < EARLIEST_DATE or result > today:
+        raise InvalidValue("invalid_date")
+    return result.isoformat()
 
 
 def age_from_value(raw, arg, cfg):
     text = _text(raw)
-    if not re.fullmatch(r"\d{1,3}", text) or int(text) > 130:
+    if not re.fullmatch(r"[0-9]{1,3}", text) or int(text) > 130:
         raise InvalidValue("invalid_age")
     return int(text)
 
 
 def digits_only(raw, arg, cfg):
-    digits = re.sub(r"\D", "", _text(raw))
+    digits = re.sub(r"[^0-9]", "", _text(raw))
     if not digits:
         raise InvalidValue("invalid_value")
     return digits

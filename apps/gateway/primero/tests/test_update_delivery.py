@@ -3,6 +3,7 @@
 import pytest
 from django.db.models.functions import Now
 
+from primero.crypto.binding import bind
 from primero.crypto.payload import cipher
 from primero.mock_primero import store
 from primero.models import AuditEvent, ClientCredential, Operation
@@ -75,7 +76,8 @@ def test_update_is_delivered_and_note_is_appended(referred, send, worker):
 def test_update_waits_for_an_undelivered_create(referred, send, worker):
     """Linkage is `referred` but the create operation is not finished: the update must not overtake it."""
     create = Operation.objects.get(type="create_referral")
-    ciphertext, key_id = cipher().encrypt({"readback_fields": ["case_id_display"]})
+    bundle = bind({"readback_fields": ["case_id_display"]}, create.id, create.referral.primero_case_uuid)
+    ciphertext, key_id = cipher().encrypt(bundle)
     Operation.objects.filter(id=create.id).update(
         status="retry_wait",
         step="fetch_display_id",
@@ -85,10 +87,8 @@ def test_update_waits_for_an_undelivered_create(referred, send, worker):
     )
     op = send(referred)
     make_due()
-    assert worker.tick() == 1  # only the create is claimed
-    assert reload(op).status == "queued" and reload(create).status == "delivered"
-    assert worker.tick() == 1
-    assert reload(op).status == "delivered"
+    assert worker.tick() == 2  # the create first; the update only once the create is delivered
+    assert reload(create).status == "delivered" and reload(op).status == "delivered"
 
 
 def test_update_stays_blocked_behind_a_needs_action_create(referred, send, worker):
@@ -136,7 +136,7 @@ def test_refused_update_needs_action(referred, send, worker):
     worker.tick()
     op = reload(op)
     assert op.status == "needs_action"
-    assert (op.needs_action_code, op.needs_action_detail) == ("validation", "notes_section")
+    assert (op.needs_action_code, op.needs_action_detail) == ("validation", "/notes_section")
     assert len(notes(referred)) == 1
 
 
@@ -144,14 +144,14 @@ def test_transient_failure_retries(referred, send, worker):
     op = send(referred)
     store.set_scenario("unavailable_n:1")
     worker.tick()
-    assert reload(op).status == "retry_wait"
+    assert reload(op).status == "unresolved"  # a 503 on a PATCH may have been applied: reconcile first
     make_due()
     worker.tick()
     assert reload(op).status == "delivered" and len(notes(referred)) == 2
 
 
 def test_field_update_reconciles_by_value(referred, send, worker):
-    op = send(referred, type="complete_partial", clients=[{"contact_age": "14"}])
+    op = send(referred, type="correction", reason="Synthetic correction.", cat_id_1="362271")
     store.set_scenario("lost_after_commit:1500")
     worker.tick()
     assert reload(op).status == "unresolved"
@@ -159,4 +159,4 @@ def test_field_update_reconciles_by_value(referred, send, worker):
     make_due()
     worker.tick()
     assert reload(op).status == "delivered"
-    assert store.get_case(str(referred.primero_case_uuid))["data"]["age"] == 14
+    assert store.get_case(str(referred.primero_case_uuid))["data"]["protection_concerns"] == ["sexual_abuse"]

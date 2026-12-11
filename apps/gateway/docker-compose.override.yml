@@ -1,0 +1,21 @@
+# Local development additions. Docker Compose merges this file automatically.
+# Production: docker compose -f docker-compose.yml up -d   (ignores this file).
+x-dev: &dev
+  build:
+    args:
+      REQUIREMENTS: dev.txt
+  # Source mounted so code changes and generated migrations are shared.
+  volumes:
+    - .:/app
+
+services:
+  backend:
+    <<: *dev
+    # One process (with threads) so the in-memory mock Primero is shared; reload on code changes.
+    command: ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "1", "--threads", "8", "--reload", "gateway.wsgi"]
+  primero_worker:
+    <<: *dev
+  scheduler:
+    <<: *dev
+  callbacks:
+    <<: *dev

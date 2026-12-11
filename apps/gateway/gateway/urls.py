@@ -4,6 +4,7 @@ from django.contrib.staticfiles.urls import staticfiles_urlpatterns
 from django.urls import include, path
 
 from primero.admin_status import mapping_view, status_view
+from primero.observability.metrics import metrics_view
 
 urlpatterns = [
     # Before admin.site.urls, which would otherwise read "status" as a model name.
@@ -11,6 +12,8 @@ urlpatterns = [
     path("admin/primero/mapping/", admin.site.admin_view(mapping_view), name="primero-admin-mapping"),
     path("admin/", admin.site.urls),
     path("api/primero/v1/", include("primero.api.urls")),
+    # Prometheus text format; off unless PRIMERO_METRICS_TOKEN is set (section 14.2).
+    path("metrics", metrics_view, name="metrics"),
 ]
 
 # Fake Primero API v2 for development and contract tests (#45). Refused in production.
