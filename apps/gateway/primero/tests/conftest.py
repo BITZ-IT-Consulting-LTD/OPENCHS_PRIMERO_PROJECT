@@ -41,7 +41,9 @@ def make_client(live_server):
     """
 
     def build(read_timeout=5, base_url=None, mode="basic", credentials=None, pause_seconds=1800):
-        http = PrimeroHttp(HttpConfig(base_url=base_url or live_server.url + MOCK_PATH, read_timeout=read_timeout))
+        # Django's test server binds IPv4. Avoid the IPv6 fallback delay on Windows.
+        local_url = live_server.url.replace("://localhost:", "://127.0.0.1:")
+        http = PrimeroHttp(HttpConfig(base_url=base_url or local_url + MOCK_PATH, read_timeout=read_timeout))
         creds = credentials or Credentials("gateway-test", "synthetic")
         auth = BasicAuth(creds, pause_seconds) if mode == "basic" else SessionAuth(http, creds, pause_seconds)
         return PrimeroClient(http, auth)

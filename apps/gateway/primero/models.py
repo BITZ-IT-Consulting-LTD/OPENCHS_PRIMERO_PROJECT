@@ -410,7 +410,37 @@ class MappingDraft(models.Model):
     checked = models.JSONField(default=dict)
     options = models.JSONField(default=dict)
     activated_hash = models.CharField(max_length=64, blank=True)
+    destination_fields = models.JSONField(default=dict)
+    review_comment = models.CharField(max_length=300, blank=True)
+    approver = models.ForeignKey(
+        "auth.User", null=True, on_delete=models.PROTECT, related_name="approved_gateway_mappings"
+    )
     created_at = models.DateTimeField(db_default=Now())
 
     class Meta:
         permissions = [("approve_mappingdraft", "Approve a submitted mapping draft")]
+
+
+class ValueRowReview(models.Model):
+    draft = models.ForeignKey(MappingDraft, related_name="reviews", on_delete=models.CASCADE)
+    table = models.CharField(max_length=120)
+    source_code = models.CharField(max_length=128)
+    target = models.TextField()
+    score = models.PositiveSmallIntegerField(null=True)
+    confirmed_by = models.ForeignKey("auth.User", null=True, on_delete=models.PROTECT)
+    confirmed_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["draft", "table", "source_code"], name="uq_draft_value_review")]
+
+
+class SamplePayload(models.Model):
+    draft = models.ForeignKey(MappingDraft, related_name="samples", on_delete=models.CASCADE)
+    kind = models.CharField(max_length=6)
+    key_id = models.PositiveIntegerField()
+    ciphertext = models.BinaryField()
+    created_at = models.DateTimeField(db_default=Now())
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["draft", "kind"], name="uq_draft_sample_kind")]

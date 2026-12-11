@@ -1,19 +1,25 @@
+import base64
 import json
+from difflib import unified_diff
 
+from django.conf import settings
 from django.contrib import admin
 from django.core.exceptions import PermissionDenied
-from django.http import HttpResponseBadRequest
+from django.http import HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
 from django.views.decorators.http import require_http_methods
 
 from .client import PrimeroClient
 from .client.errors import PrimeroError
-from .mapping import drift
+from .mapping import activation, drift
 from .mapping.config import MappingConfigError
 from .mapping.hierarchy import coverage
+from .mapping.transforms import TRANSFORMS
 from .models import MappingDraft, ReferenceSet
 from .services import workbench
+from .services.workbench_fields import discover_fields, field_grid
+from .services.workbench_samples import sample_paths
 
 
 @require_http_methods(["GET", "POST"])
@@ -50,10 +56,19 @@ def detail(request, pk):
     table = request.GET.get("table") or next(iter(cfg.lookups), "")
     if table not in cfg.lookups:
         return HttpResponseBadRequest("Unknown table.")
+    active = activation.active_pointer()
+    active_yaml = base64.b64decode(workbench.snapshot(active["hash"])["yaml"]).decode("utf-8") if active else ""
     if request.method == "POST":
-        data = request.POST.copy()
+        data = {**request.POST.dict()}
         data["table"] = table
-        options = None
+        discovery = None
+        if file := request.FILES.get("sample_file"):
+            data["sample_file"] = file.read(settings.DATA_UPLOAD_MAX_MEMORY_SIZE + 1)
+        if file := request.FILES.get("mapping_file"):
+            try:
+                data["yaml"] = file.read(settings.DATA_UPLOAD_MAX_MEMORY_SIZE + 1).decode("utf-8")
+            except UnicodeDecodeError:
+                return HttpResponseBadRequest("Mapping file must use UTF-8.")
         try:
             if data.get("action") == "discover":
                 if (
@@ -63,8 +78,8 @@ def detail(request, pk):
                 ):
                     raise PermissionDenied
                 schema, _ = drift.fetch_schema(PrimeroClient.from_settings(), cfg.module_id)
-                options = workbench.destination_options(cfg, schema)
-            draft, result = workbench.apply(pk, user, data, options)
+                discovery = workbench.destination_options(cfg, schema), discover_fields(cfg, schema)
+            draft, result = workbench.apply(pk, user, data, discovery)
             if result is None:
                 return redirect(request.get_full_path())
             preview = json.dumps(
@@ -76,6 +91,11 @@ def detail(request, pk):
             error = "Destination schema could not be read."
         draft.refresh_from_db()
         cfg = workbench.prepared(draft)[0]
+    try:
+        paths = sample_paths(draft)
+    except MappingConfigError as exc:
+        paths = {}
+        error = error or exc.problems[0]
     rows = coverage(cfg, table)
     codes = [r["code"] for r in rows]
     if request.GET.get("unmapped"):
@@ -99,7 +119,75 @@ def detail(request, pk):
             "approvable": draft.state == "submitted" and user.has_perm("primero.approve_mappingdraft"),
             "error": error,
             "preview": preview,
+            "diff": "\n".join(
+                unified_diff(
+                    active_yaml.splitlines(), draft.content.splitlines(), fromfile="active", tofile="draft", lineterm=""
+                )
+            ),
+            "history": reversed(activation.history()),
+            "paths": sorted(paths.items()),
+            "field_rows": field_grid(draft, cfg),
+            "transforms": sorted(t for t in TRANSFORMS if t != "constant"),
+            "suggestions": draft.reviews.filter(confirmed_at=None).order_by("table", "source_code"),
         },
+    )
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@require_http_methods(["GET"])
+def export(request):
+    if not request.user.has_perm("primero.view_mappingdraft"):
+        raise PermissionDenied
+    cfg = activation.active_mapping()
+    response = HttpResponse(base64.b64decode(workbench.snapshot(cfg.hash)["yaml"]), content_type="application/yaml")
+    response["Content-Disposition"] = 'attachment; filename="active-mapping.yaml"'
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@require_http_methods(["POST"])
+def rollback(request):
+    if not request.user.has_perm("primero.approve_mappingdraft"):
+        raise PermissionDenied
+    to = request.POST.get("hash", "")
+    if len(to) != 64 or any(char not in "0123456789abcdef" for char in to):
+        return HttpResponseBadRequest("Choose a previously activated snapshot.")
+    try:
+        activation.rollback(by=request.user.get_username(), to=to)
+    except MappingConfigError:
+        return HttpResponseBadRequest("The selected historical mapping is unavailable.")
+    return redirect("gateway-workbench")
+
+
+@require_http_methods(["GET", "POST"])
+def draft_api(request, pk):
+    # Django admin's wrapper enforces staff, active account and CSRF.
+    user = request.user
+    if not user.has_perm("primero.view_mappingdraft"):
+        raise PermissionDenied
+    draft = get_object_or_404(MappingDraft, pk=pk)
+    result = None
+    if request.method == "POST":
+        try:
+            params = json.loads(request.body)
+            if not isinstance(params, dict) or not all(isinstance(v, str) for v in params.values()):
+                return JsonResponse({"error": "Expected an object of form values."}, status=400)
+            draft, result = workbench.apply(pk, user, params)
+        except (ValueError, RecursionError):
+            return JsonResponse({"error": "Invalid JSON."}, status=400)
+        except MappingConfigError as exc:
+            return JsonResponse({"issues": exc.problems}, status=400)
+    response = JsonResponse(
+        {
+            "id": draft.pk,
+            "state": draft.state,
+            "revision": draft.revision,
+            "checked": sorted(draft.checked),
+            "preview": {"bodies": result.payload_bundle, "issues": [i.as_dict() for i in result.issues]}
+            if result is not None
+            else None,
+        }
     )
     response["Cache-Control"] = "no-store"
     return response

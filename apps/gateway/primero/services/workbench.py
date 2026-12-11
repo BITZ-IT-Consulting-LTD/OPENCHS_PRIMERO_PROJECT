@@ -6,15 +6,19 @@ from pathlib import Path
 
 import yaml
 from django.conf import settings
+from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.utils import timezone
 
-from primero.api.serializers import CreateReferralSerializer, SendUpdateSerializer
+from primero.audit.writer import record
 from primero.mapping import activation
 from primero.mapping.config import MappingConfigError, build_mapping
 from primero.mapping.engine import build_create, build_update
 from primero.mapping.hierarchy import coverage
 from primero.models import GatewayState, MappingDraft, ReferenceSet
+
+from .workbench_fields import edit_rule, field_suggestions, score
+from .workbench_samples import parse_sample, read_sample, sample_paths, save_sample
 
 
 def refuse(message):
@@ -25,12 +29,15 @@ def snapshot(digest):
     return GatewayState.objects.get(key=activation.snapshot_key(digest)).value
 
 
+@transaction.atomic
 def start(user):
     cfg = activation.active_mapping()
     raw = yaml.safe_load(base64.b64decode(snapshot(cfg.hash)["yaml"]))
     for table, tree in cfg.reference_trees.items():
         raw["lookup_options"][table].update(source=tree["source"], version=tree["version"])
-    return MappingDraft.objects.create(base_hash=cfg.hash, editor=user, content=yaml.safe_dump(raw))
+    draft = MappingDraft.objects.create(base_hash=cfg.hash, editor=user, content=yaml.safe_dump(raw))
+    audit(draft, user, "start")
+    return draft
 
 
 def prepared(draft):
@@ -63,30 +70,18 @@ def dry_run(cfg, kind, sample):
     if not sample:
         file = "create_referral.json" if kind == "create" else "send_update.json"
         sample = (Path(settings.BASE_DIR) / "docs/examples" / file).read_text(encoding="utf-8")
-    try:
-        payload = json.loads(sample)
-    except (TypeError, ValueError, RecursionError):
-        refuse("Invalid synthetic JSON.")
-    serializer = (CreateReferralSerializer if kind == "create" else SendUpdateSerializer)(data=payload)
-    if not serializer.is_valid():
-        refuse("The sample does not match the operation envelope.")
-    return (
-        build_create(serializer.validated_data, cfg, "SYNTHETIC-PREVIEW")
-        if kind == "create"
-        else build_update(serializer.validated_data, cfg)
-    )
+    _, payload = parse_sample(sample.encode("utf-8"), kind)
+    return build_create(payload, cfg, "SYNTHETIC-PREVIEW") if kind == "create" else build_update(payload, cfg)
 
 
 @transaction.atomic
-def apply(pk, user, data, options=None):
+def apply(pk, user, data, discovery=None):
     draft = MappingDraft.objects.select_for_update().get(pk=pk)
     if str(draft.revision) != data.get("revision"):
         refuse("Draft changed. Reload before editing.")
     action = data.get("action")
     approval = action in ("approve", "reject")
     if not user.has_perm("primero.approve_mappingdraft" if approval else "primero.change_mappingdraft"):
-        from django.core.exceptions import PermissionDenied
-
         raise PermissionDenied
     if not approval and draft.editor_id != user.pk:
         refuse("Only the draft editor may edit or submit it.")
@@ -115,7 +110,7 @@ def apply(pk, user, data, options=None):
         }
     elif action in ("row", "remove_row"):
         code = data.get("code", "")
-        codes = {r["code"] for r in cfg.reference_trees.get(table, {}).get("rows", [])}
+        codes = {r["code"] for r in cfg.reference_trees.get(table, {}).get("rows", [])} | cfg.lookups[table].keys()
         if code not in codes and code != "*":
             refuse("Choose a code from the tree.")
         if not isinstance(content["lookups"][table], dict):
@@ -129,6 +124,7 @@ def apply(pk, user, data, options=None):
         rows = content["lookups"][table]
         if action == "remove_row":
             rows.pop(code, None)
+            draft.reviews.filter(table=table, source_code=code).delete()
         else:
             target = data.get("target")
             choices = draft.options.get(table, {})
@@ -148,16 +144,44 @@ def apply(pk, user, data, options=None):
                 "approved_on": timezone.localdate().isoformat(),
                 "ministry_ref": reference,
             }
-    elif action == "discover" and options is not None:
-        draft.options = options
+            confirm_row(draft, user, table, code, target)
+    elif action == "discover" and discovery is not None:
+        draft.options, draft.destination_fields = discovery
+    elif action == "sample":
+        if not data.get("synthetic"):
+            refuse("Confirm that this sample contains synthetic data only.")
+        sample = data.get("sample_file") or data.get("sample", "").encode("utf-8")
+        save_sample(draft, data.get("kind"), sample)
+        draft.checked = {}
+    elif action == "import":
+        upload_mapping(draft, data.get("yaml", ""))
+    elif action == "field":
+        rule = edit_rule(draft, cfg, content, data)
+        confirm_row(draft, user, "", rule["target"], rule["source"])
+    elif action == "suggest":
+        add_suggestions(draft, cfg)
+    elif action == "dismiss":
+        review_id = str(data.get("review_id", ""))
+        if review_id.isascii() and review_id.isdecimal() and len(review_id) < 19:
+            draft.reviews.filter(pk=int(review_id), confirmed_at=None, score__isnull=False).delete()
     elif action == "dry_run":
         kind = data.get("kind")
-        result = dry_run(cfg, kind, data.get("sample"))
+        sample = data.get("sample")
+        if sample and not data.get("synthetic"):
+            refuse("Confirm that the pasted sample contains synthetic data only.")
+        if not sample and data.get("use_saved"):
+            saved = draft.samples.filter(kind=kind, expires_at__gt=timezone.now()).first()
+            if not saved:
+                refuse("Upload a synthetic sample of this operation first.")
+            sample = json.dumps(read_sample(saved))
+        result = dry_run(cfg, kind, sample)
         if result.ok:
             draft.checked[kind] = cfg.hash
         else:
             draft.checked.pop(kind, None)
     elif action == "submit":
+        if draft.reviews.filter(confirmed_at=None).exists():
+            refuse("Confirm or dismiss every suggestion before submitting.")
         if any(draft.checked.get(k) != cfg.hash for k in ("create", "update")):
             refuse("Pass create and update dry runs on the current draft first.")
         for name in cfg.reference_trees:
@@ -165,6 +189,8 @@ def apply(pk, user, data, options=None):
                 refuse("Resolve uncovered source codes before submission.")
         draft.state = "submitted"
     elif action == "approve":
+        if any(draft.checked.get(k) != cfg.hash for k in ("create", "update")):
+            refuse("The mapping changed since it was checked. Return it to the editor.")
         if draft.editor_id == user.pk and activation.is_production():
             refuse("A different approver is required.")
         new = activation.activate_prepared(
@@ -177,14 +203,83 @@ def apply(pk, user, data, options=None):
         )
         draft.state = "active"
         draft.activated_hash = new["hash"]
+        draft.approver = user
     elif action == "reject":
+        comment = data.get("comment", "").strip()
+        if not 0 < len(comment) <= 300 or not comment.isprintable():
+            refuse("Enter a short review comment.")
+        draft.review_comment = comment
         draft.state = "draft"
     else:
         refuse("Unknown action.")
-    if action in ("tree", "row", "remove_row"):
+    if action in ("tree", "row", "remove_row", "field"):
         draft.content = yaml.safe_dump(content)
         prepared(draft)
         draft.checked = {}
     draft.revision += 1
     draft.save()
+    audit(draft, user, action)
     return draft, result
+
+
+def audit(draft, user, action):
+    record("mapping_workbench", "operator", user.get_username(), data={"draft_id": draft.pk, "reason_code": action})
+
+
+def confirm_row(draft, user, table, code, target):
+    draft.reviews.update_or_create(
+        table=table, source_code=code, defaults={"target": target, "confirmed_by": user, "confirmed_at": timezone.now()}
+    )
+
+
+def add_suggestions(draft, cfg):
+    suggestions = field_suggestions(draft, cfg, sample_paths(draft))
+    for table, options in draft.options.items():
+        if not options or table not in cfg.reference_trees:
+            continue
+        for row in coverage(cfg, table):
+            if row["origin"] != "unmapped" or row["code"] in cfg.lookups[table]:
+                continue
+            confidence, target = max((score(row["label"], label), id_) for id_, label in options.items())
+            if confidence >= 80:
+                suggestions.append({"table": table, "source_code": row["code"], "target": target, "score": confidence})
+    for item in suggestions:
+        draft.reviews.get_or_create(
+            table=item["table"],
+            source_code=item["source_code"],
+            defaults={"target": item["target"], "score": item["score"]},
+        )
+
+
+def upload_mapping(draft, content):
+    if not content or len(content.encode("utf-8")) > settings.DATA_UPLOAD_MAX_MEMORY_SIZE:
+        refuse("Choose a mapping YAML within the size limit.")
+    try:
+        if any(isinstance(event, yaml.AliasEvent) for event in yaml.parse(content)):
+            refuse("YAML aliases are not supported in the workbench.")
+    except (yaml.YAMLError, RecursionError):
+        refuse("Invalid mapping YAML.")
+    original = activation._config_from_snapshot(snapshot(draft.base_hash))
+    draft.content = content
+    try:
+        candidate = prepared(draft)[0]
+    except (TypeError, ValueError, RecursionError):
+        refuse("Invalid mapping YAML.")
+    if original.protected_targets - candidate.protected_targets or original.never_send - candidate.never_send:
+        refuse("The draft must preserve the active mapping's protected fields.")
+    if original.reporter_targets - candidate.reporter_targets:
+        refuse("The draft must preserve the active mapping's reporter safeguards.")
+    draft.checked = {}
+    draft.reviews.all().delete()
+    for table, rows in candidate.lookups.items():
+        for code, row in rows.items():
+            if row != original.lookups.get(table, {}).get(code):
+                if len(table) > 120 or len(code) > 128:
+                    refuse("Table names and source codes must fit within the workbench limits.")
+                draft.reviews.create(table=table, source_code=code, target=row["primero_id"])
+    original_rules = {r.target: r for r in original.case_rules}
+    changed_rules = [rule for rule in candidate.case_rules if rule.target and rule != original_rules.get(rule.target)]
+    for rule in changed_rules:
+        if rule.target.split(".")[0] in {"id", "module_id"} or len(rule.target) > 128:
+            refuse("The imported field is protected or exceeds the workbench limit.")
+        draft.reviews.update_or_create(table="", source_code=rule.target, defaults={"target": rule.source})

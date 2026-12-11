@@ -16,13 +16,52 @@
 <button name="action" value="row">Save row</button>
 <button name="action" value="remove_row">Remove override</button>
 </form></section>{% endif %}</div>
-{% if editable %}<h2>Dry run</h2><form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}">
+<details><summary>Diff against the active mapping</summary><pre>{{ diff|default:"No changes" }}</pre></details>
+{% if perms.primero.approve_mappingdraft %}
+<details><summary>Mapping history and rollback</summary>
+{% for h in history %}<form method="post" action="{% url 'gateway-mapping-rollback' %}">{% csrf_token %}<input type="hidden" name="hash" value="{{ h.hash }}">
+{{ h.version }} · {{ h.hash|slice:":12" }} · {{ h.action }} <button>Roll back to this snapshot</button></form>{% endfor %}
+</details>{% endif %}
+{% if editable %}<form method="post" enctype="multipart/form-data">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}">
+<label>Mapping YAML <input type="file" name="mapping_file" accept=".yaml,.yml" required></label><button name="action" value="import">Import into draft</button></form>{% endif %}
+{% if draft.review_comment %}<p>Reviewer feedback: {{ draft.review_comment }}</p>{% endif %}
+{% if editable %}
+<h2>Synthetic samples</h2>
+<form method="post" enctype="multipart/form-data">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}">
+<label>Operation <select name="kind"><option>create</option><option>update</option></select></label>
+<label>JSON file <input type="file" name="sample_file" accept="application/json,.json"></label>
+<p><label>Or paste JSON<br><textarea name="sample" rows="4" cols="50"></textarea></label></p>
+<label><input type="checkbox" name="synthetic" required> I confirm this contains synthetic data only</label>
+<button name="action" value="sample">Save synthetic sample</button>
+</form>
+{% if paths %}<details><summary>Available source paths and types</summary><ul>{% for path,types in paths %}<li><code>{{ path }}</code> · {{ types|join:", " }}</li>{% endfor %}</ul></details>{% endif %}
+<h2>Field rules</h2>
+<datalist id="sample-paths">{% for path,types in paths %}<option value="{{ path }}">{% endfor %}</datalist>
+<table><thead><tr><th>Field</th><th>Type</th><th>Current rule and edits</th></tr></thead><tbody>
+{% for field in field_rows %}<tr><th>{{ field.target }}{% if field.required %} · Required{% endif %}</th><td>{{ field.type }}</td><td>
+{% if field.rule %}<code>{{ field.rule.source }}</code> · {{ field.rule.transform }}{% endif %}
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}"><input type="hidden" name="target" value="{{ field.target }}">
+<label>Source paths (separate alternatives with |) <input name="source" list="sample-paths" value="{{ field.rule.source|default:'' }}" required></label>
+<label>Transform <select name="transform">{% for t in transforms %}<option>{{ t }}</option>{% endfor %}</select></label>
+<label>Argument <input name="argument" maxlength="120"></label>
+<label>Value table <select name="lookup"><option value="">Choose a table</option>{% for t in tables %}<option>{{ t }}</option>{% endfor %}</select></label>
+<label><input type="checkbox" name="confirm" required> Confirm this rule</label><button name="action" value="field">Save rule</button>
+</form></td></tr>
+{% empty %}<tr><td colspan="3">Read destination options to discover its fields.</td></tr>{% endfor %}</tbody></table>
+<h2>Suggestions</h2>
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}"><button name="action" value="suggest">Suggest mappings</button></form>
+<ul>{% for item in suggestions %}<li>{{ item.table|default:"Field" }} · {{ item.source_code }} → {{ item.target }} ({{ item.score }}%)
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}"><input type="hidden" name="review_id" value="{{ item.pk }}"><button name="action" value="dismiss">Dismiss</button></form>
+</li>{% empty %}<li>No unconfirmed suggestions.</li>{% endfor %}</ul>
+<h2>Dry run</h2><form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}">
 <label>Operation <select name="kind"><option>create</option><option>update</option></select></label>
 <p><label>Synthetic envelope (leave blank for the example)<br><textarea name="sample" rows="6" cols="65"></textarea></label></p>
+<label><input type="checkbox" name="use_saved">Use saved sample when blank</label>
+<label><input type="checkbox" name="synthetic">Pasted payload contains synthetic data only</label>
 <button name="action" value="dry_run">Preview bodies and issues</button></form>
 <p>Passed checks: {% for k in draft.checked %}{{ k }} {% empty %}none{% endfor %}</p>{% endif %}
 {% if preview %}<pre>{{ preview }}</pre>{% endif %}
 <form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}">
 {% if editable %}<button name="action" value="submit">Submit for approval</button>{% endif %}
-{% if approvable %}<button name="action" value="approve">Approve and activate</button><button name="action" value="reject">Return to editor</button>{% endif %}
+{% if approvable %}<button name="action" value="approve">Approve and activate</button><label>Reviewer feedback <input name="comment" maxlength="300"></label><button name="action" value="reject">Return to editor</button>{% endif %}
 </form>{% endblock %}

@@ -541,6 +541,7 @@ ReferenceSet stores an immutable vocabulary version per source and name, with it
 | Referral, operation, attempt metadata | At intake / attempt | `primero_purge` after `PRIMERO_RETENTION_DAYS` (proposed 730), **only for terminal operations**; undelivered work is never purged |
 | Audit events | Always | Purged after retention by a privileged maintenance role. The purge records a checkpoint event (the hash of the last purged row) so the remaining chain still verifies |
 | Raw helpline payload | Never stored | n/a |
+| Synthetic workbench sample | Staff upload, encrypted with the payload key | Unavailable after one day and deleted by `primero_purge`. Key rotation includes stored samples |
 
 ---
 
@@ -1087,9 +1088,13 @@ The result is stored in `GatewayState` key `drift` and shown on the status page 
 
 `primero_discover` reads the same endpoints and writes a Markdown description of the instance: case fields, option lists, locations, recipients, draft mapping rows with `primero_id` and `expected_label` filled in, and the drift findings for the current mapping. It is used to fill in the mapping when a new environment is connected, and it changes no state.
 
-#### 8.4.6 Value-table workbench
+#### 8.4.6 Mapping workbench
 
 Django admin lists reference versions, shows how each source code resolves, and filters to unmapped codes. An editor chooses a tree and a discovered destination option, then confirms each edit with an approval reference. The dry run uses synthetic create and update envelopes and shows the proposed bodies and issues without sending them. The submitted draft must match both successful checks, cover each configured reference tree, and be based on the current active snapshot. Production activation requires a separate approver and uses the existing snapshot history and audit trail.
+
+Editors can also upload or paste synthetic create and update samples. Each draft keeps one encrypted sample per operation with a one-day expiry. The field picker displays source paths and types without values, and excludes protected destination fields. Field suggestions compare names and types. Value suggestions compare labels. Suggestions require confirmation or dismissal before submission. The draft shows its diff against the active mapping and supports YAML import, export and rollback to a version in activation history.
+
+The staff-only workbench is at `/admin/primero/workbench/`. Its draft endpoint at `/<draft-id>/api/` uses Django sessions, CSRF protection and the same draft service. Assign `primero-mapping-viewers`, `primero-mapping-editors` or `primero-mapping-approvers` to staff accounts. Draft edits, preview runs, submissions and reviews write audit events with a draft ID and action only.
 
 ### 8.5 Create Referral executor (`worker/executors.py`)
 
@@ -1691,6 +1696,8 @@ All due times, leases and ordering use the database clock (`now()`), never worke
 Settings are read once into a frozen `PrimeroSettings` dataclass (`primero/settings.py`). Invalid or missing required values make `primero_check` fail and put the API into the 503 `not_ready` state.
 
 `primero_refset upload --source NAME --name SET --file FILE` imports UTF-8 CSV or JSON. Each row has `code`, `label` and `parent_code`. The admin also supports upload and a read-only tree. `primero_refset list` shows versions. `fetch` replaces `--file` with `--root CODE` and traverses the OPENCHS categories endpoint for category and location vocabularies. The configured source UUID, HTTPS API base and read-only bearer credential come from `OPENCHS_REFSET_SOURCE_ID`, `OPENCHS_REFSET_BASE_URL` and `OPENCHS_REFSET_TOKEN`.
+
+To edit a mapping, create a draft from the active snapshot, read destination options, attach synthetic envelopes, and save the field and value rules. Preview both create and update, review the diff, and submit. A staff approver reviews and activates the draft or returns it with feedback. Export downloads the active YAML. Legacy CSV references resolve against the draft's base snapshot, so they need the corresponding CSV files if used outside the workbench.
 
 ### 12.3 Mapping file schema (summary)
 

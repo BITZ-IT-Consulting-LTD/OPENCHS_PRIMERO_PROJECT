@@ -13,6 +13,19 @@ urlpatterns = [
     path("admin/primero/mapping/", admin.site.admin_view(mapping_view), name="primero-admin-mapping"),
     path("admin/primero/workbench/", admin.site.admin_view(workbench_views.index), name="gateway-workbench"),
     path("admin/primero/workbench/<int:pk>/", admin.site.admin_view(workbench_views.detail), name="gateway-draft"),
+    path(
+        "admin/primero/workbench/export/", admin.site.admin_view(workbench_views.export), name="gateway-mapping-export"
+    ),
+    path(
+        "admin/primero/workbench/rollback/",
+        admin.site.admin_view(workbench_views.rollback),
+        name="gateway-mapping-rollback",
+    ),
+    path(
+        "admin/primero/workbench/<int:pk>/api/",
+        admin.site.admin_view(workbench_views.draft_api),
+        name="gateway-draft-api",
+    ),
     path("admin/", admin.site.urls),
     path("api/primero/v1/", include("primero.api.urls")),
     # Prometheus text format; off unless PRIMERO_METRICS_TOKEN is set (section 14.2).

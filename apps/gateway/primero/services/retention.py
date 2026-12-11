@@ -21,7 +21,7 @@ from django.utils import timezone
 from primero.audit.writer import allow_purge, record
 from primero.crypto.payload import cipher
 from primero.enums import TERMINAL_STATUSES, UNDELIVERED_STATUSES, OperationStatus
-from primero.models import AuditEvent, ClientCredential, Operation, Referral
+from primero.models import AuditEvent, ClientCredential, Operation, Referral, SamplePayload
 
 log = logging.getLogger("primero.retention")
 
@@ -35,6 +35,10 @@ def purge(*, actor: str, retention_days: int, undelivered_payload_days: int = 0,
     counts = {"payloads": 0, "operations": 0, "referrals": 0, "audit_events": 0}
 
     with transaction.atomic():
+        expired = SamplePayload.objects.filter(expires_at__lte=now)
+        sample_count = expired.count() if dry_run else expired.delete()[0]
+        if sample_count:
+            counts["samples"] = sample_count
         if undelivered_payload_days > 0:
             stale = Operation.objects.select_for_update().filter(
                 status__in=PAYLOAD_PURGE_STATUSES,
@@ -101,7 +105,7 @@ def purge(*, actor: str, retention_days: int, undelivered_payload_days: int = 0,
 def rotate_keys(*, actor: str, dry_run: bool = False) -> dict:
     """Re-encrypt every held payload and every client callback secret with the current (first) key."""
     c = cipher()
-    rotated = skipped = secrets = 0
+    rotated = skipped = secrets = samples = 0
     with transaction.atomic():
         held = (
             Operation.objects.select_for_update()
@@ -119,6 +123,16 @@ def rotate_keys(*, actor: str, dry_run: bool = False) -> dict:
                 continue
             op.payload_ciphertext, op.payload_key_id = c.encrypt(payload)
             op.save(update_fields=["payload_ciphertext", "payload_key_id", "updated_at"])
+        for sample in SamplePayload.objects.select_for_update().exclude(key_id=c.current_key_id):
+            try:
+                payload = c.decrypt(sample.ciphertext, sample.key_id)
+            except Exception:
+                skipped += 1
+                continue
+            samples += 1
+            if not dry_run:
+                sample.ciphertext, sample.key_id = c.encrypt(payload)
+                sample.save(update_fields=["ciphertext", "key_id"])
         # Callback signing secrets use the same key list: retiring a key must never orphan one.
         for client in (
             ClientCredential.objects.select_for_update()
@@ -142,4 +156,7 @@ def rotate_keys(*, actor: str, dry_run: bool = False) -> dict:
                 actor,
                 data={"rotated_payloads": rotated, "rotated_callback_secrets": secrets, "count": skipped},
             )
-    return {"rotated": rotated, "callback_secrets": secrets, "skipped": skipped}
+    counts = {"rotated": rotated, "callback_secrets": secrets, "skipped": skipped}
+    if samples:
+        counts["samples"] = samples
+    return counts

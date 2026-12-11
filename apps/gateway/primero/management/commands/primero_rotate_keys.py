@@ -25,5 +25,7 @@ class Command(BaseCommand):
             f"{verb} {result['rotated']} payload(s) and {result['callback_secrets']} callback secret(s); "
             f"{result['skipped']} could not be read (key removed)"
         )
+        if result.get("samples"):
+            self.stdout.write(f"{verb} {result['samples']} workbench sample(s)")
         if result["skipped"]:
             raise CommandError("some payloads use a key that is no longer configured; restore it and run again")

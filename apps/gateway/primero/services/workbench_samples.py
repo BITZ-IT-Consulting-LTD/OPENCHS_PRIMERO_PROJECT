@@ -1,0 +1,99 @@
+"""Short-lived synthetic samples. Only paths and types appear in the field picker."""
+
+import json
+from datetime import timedelta
+
+from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
+from django.utils import timezone
+
+from primero.api.parsers import MAX_JSON_DEPTH, nesting_depth
+from primero.api.serializers import CreateReferralSerializer, SendUpdateSerializer
+from primero.crypto.payload import cipher
+from primero.mapping.config import MappingConfigError
+from primero.mapping.engine import PATH_SEGMENT
+from primero.models import SamplePayload
+
+OPERATIONS = {"create": CreateReferralSerializer, "update": SendUpdateSerializer}
+SAMPLE_LIFETIME = timedelta(days=1)
+
+
+def parse_sample(raw, kind):
+    if kind not in OPERATIONS:
+        raise MappingConfigError(["Choose create or update."])
+    if (
+        not isinstance(raw, bytes)
+        or len(raw) > settings.DATA_UPLOAD_MAX_MEMORY_SIZE
+        or nesting_depth(raw) > MAX_JSON_DEPTH
+    ):
+        raise MappingConfigError(["Sample exceeds the size or depth limit."])
+    try:
+        payload = json.loads(raw.decode("utf-8"), parse_constant=reject_constant)
+    except (ValueError, RecursionError):
+        raise MappingConfigError(["Invalid synthetic JSON."]) from None
+    serializer = OPERATIONS[kind](data=payload)
+    if not serializer.is_valid():
+        raise MappingConfigError(["The sample does not match the operation envelope."])
+    return payload, serializer.validated_data
+
+
+def reject_constant(_):
+    raise ValueError("Non-finite number")
+
+
+def save_sample(draft, kind, raw):
+    payload, _ = parse_sample(raw, kind)
+    data, key = cipher().encrypt({"draft": draft.pk, "kind": kind, "payload": payload})
+    SamplePayload.objects.update_or_create(
+        draft=draft,
+        kind=kind,
+        defaults={"key_id": key, "ciphertext": data, "expires_at": timezone.now() + SAMPLE_LIFETIME},
+    )
+
+
+def read_sample(sample):
+    try:
+        data = cipher().decrypt(sample.ciphertext, sample.key_id)
+        if data["draft"] != sample.draft_id or data["kind"] != sample.kind:
+            raise ValueError("Sample binding mismatch")
+        return data["payload"]
+    except (ImproperlyConfigured, KeyError, ValueError):
+        raise MappingConfigError(["Stored sample could not be read. Replace it with a synthetic sample."]) from None
+
+
+def flatten(payload):
+    """Yield selectable paths using the mapping engine's field and list syntax."""
+    paths = {}
+
+    def walk(value, path):
+        if path:
+            kind = {
+                type(None): "null",
+                bool: "boolean",
+                int: "number",
+                float: "number",
+                str: "string",
+                list: "array",
+                dict: "object",
+            }.get(type(value))
+            paths[path] = kind
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if PATH_SEGMENT.fullmatch(key) and "[" not in key:
+                    walk(child, f"{path}.{key}" if path else key)
+        elif isinstance(value, list) and path and not path.endswith("]"):
+            for index, child in enumerate(value):
+                walk(child, f"{path}[{index}]")
+
+    for root in ("case", "referral"):
+        if root in payload:
+            walk(payload[root], root)
+    return paths
+
+
+def sample_paths(draft):
+    paths = {}
+    for sample in draft.samples.filter(expires_at__gt=timezone.now()).order_by("kind"):
+        for path, kind in flatten(read_sample(sample)).items():
+            paths.setdefault(path, set()).add(kind)
+    return paths

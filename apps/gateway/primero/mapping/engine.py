@@ -13,7 +13,7 @@ from datetime import date
 from .config import MappingConfig, MappingConfigError
 from .transforms import InvalidValue, UnmappedValue, apply_transform, note_entry
 
-_SEGMENT = re.compile(r"([A-Za-z0-9_]+)(?:\[(\d+)\])?")
+PATH_SEGMENT = re.compile(r"([A-Za-z0-9_]+)(?:\[(\d+)\])?")
 
 
 @dataclass(frozen=True)
@@ -42,7 +42,7 @@ def resolve_path(ctx: dict, path: str):
     """`case.clients[0].contact_sex` -> value, or None when any segment is missing."""
     value = ctx
     for part in path.split("."):
-        match = _SEGMENT.fullmatch(part)
+        match = PATH_SEGMENT.fullmatch(part)
         if not match or not isinstance(value, dict):
             return None
         value = value.get(match.group(1))

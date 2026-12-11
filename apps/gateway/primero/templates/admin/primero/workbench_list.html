@@ -1,4 +1,5 @@
 {% extends 'admin/base_site.html' %}{% block content %}
 {% if perms.primero.add_mappingdraft %}<form method="post">{% csrf_token %}<button>Create draft from active mapping</button></form>{% endif %}
 <ul>{% for d in drafts %}<li><a href="{% url 'gateway-draft' d.pk %}">Draft {{ d.pk }}</a> · {{ d.editor }} · {{ d.state }}</li>{% empty %}<li>No drafts yet.</li>{% endfor %}</ul>
+<p><a href="{% url 'gateway-mapping-export' %}">Export active YAML</a></p>
 {% endblock %}
