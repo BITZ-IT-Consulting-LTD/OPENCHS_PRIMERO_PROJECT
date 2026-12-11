@@ -367,3 +367,35 @@ class Alert(models.Model):
                 fields=["dedup_key"], condition=Q(resolved_at__isnull=True), name="uq_alert_open_dedup"
             ),
         ]
+
+
+class ReferenceSet(models.Model):
+    """A version of one source vocabulary. Identical imports reuse the same version."""
+
+    source = models.ForeignKey(ClientCredential, on_delete=models.PROTECT)
+    name = models.SlugField(max_length=80)
+    version = models.PositiveIntegerField()
+    digest = models.CharField(max_length=64)
+    origin = models.CharField(max_length=12)
+    fetched_at = models.DateTimeField(db_default=Now())
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["source", "name", "version"], name="uq_refset_version"),
+            models.UniqueConstraint(fields=["source", "name", "digest"], name="uq_refset_digest"),
+        ]
+
+    def __str__(self):
+        return f"{self.source.name}/{self.name} v{self.version}"
+
+
+class ReferenceItem(models.Model):
+    reference_set = models.ForeignKey(ReferenceSet, related_name="items", on_delete=models.CASCADE)
+    code = models.CharField(max_length=128)
+    label = models.CharField(max_length=255)
+    parent_code = models.CharField(max_length=128, blank=True)
+    level = models.PositiveIntegerField()
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["reference_set", "code"], name="uq_refitem_code")]

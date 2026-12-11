@@ -307,3 +307,10 @@ if LOG_FORMAT not in ("json", "text"):
 from primero.observability.logging import build_logging  # noqa: E402
 
 LOGGING = build_logging(env("LOG_LEVEL", "INFO"), LOG_FORMAT)
+
+# Trusted source reference connection, read only.
+OPENCHS_REFERENCE = {
+    "base_url": env("OPENCHS_REFSET_BASE_URL", ""),
+    "token": env("OPENCHS_REFSET_TOKEN", ""),
+    "source_id": env("OPENCHS_REFSET_SOURCE_ID", ""),
+}

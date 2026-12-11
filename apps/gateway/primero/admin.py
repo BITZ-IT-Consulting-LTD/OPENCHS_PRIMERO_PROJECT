@@ -15,6 +15,7 @@ from django.template.response import TemplateResponse
 from django.urls import path, reverse
 from django.utils.html import format_html, format_html_join
 
+from . import reference_admin  # noqa: F401 (registers the reference-set admin)
 from .audit.writer import record
 from .enums import ActorType, OperationStatus
 from .models import (

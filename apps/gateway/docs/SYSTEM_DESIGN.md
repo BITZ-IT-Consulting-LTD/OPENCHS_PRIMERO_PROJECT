@@ -531,6 +531,8 @@ Append-only. The application database role has `INSERT, SELECT` only on this tab
 
 **Progress event trigger.** `primero_progress_event()` (migration 0007) runs after an update of `progress_referral_status` or `progress_case_status` on `primero_referral` that changes either. It inserts a `primero_status_event` row with `kind = 'progress'` for the referral's latest `create_referral` operation (its current status, the writing transaction's id, a fresh `event_uid`) and, when the client has `callback_enabled`, the outbox row, exactly as the operation trigger does. A referral without a create operation gets no event. The `gateway_app` role needs no extra privilege: it already holds `INSERT` on both tables (§13.3).
 
+ReferenceSet stores an immutable vocabulary version per source and name, with its import time, origin and content digest. ReferenceItem stores the code, label, parent code and depth. Reimporting identical data reuses the existing version.
+
 ### 5.3 Data lifecycle and retention
 
 | Data | Created | Removed |
@@ -1679,6 +1681,8 @@ All due times, leases and ordering use the database clock (`now()`), never worke
 | `BACKUP_DIR`, `BACKUP_AGE_RECIPIENT` or `BACKUP_GPG_RECIPIENT`, `BACKUP_RETENTION_DAYS`, `BACKUP_POST_HOOK`, `COMPOSE_DB_SERVICE`, `COMPOSE_FILES` | 2 | `./backups`, none, 14, none, none, none | recipient: yes | Read by `deploy/backup.sh` and `deploy/restore.sh` from their own environment, not by the gateway (§16.6). `RESTORE_AGE_IDENTITY`, `LIVE_DB`, `RESTORE_CONFIRM_LIVE` are the restore-side counterparts |
 
 Settings are read once into a frozen `PrimeroSettings` dataclass (`primero/settings.py`). Invalid or missing required values make `primero_check` fail and put the API into the 503 `not_ready` state.
+
+`primero_refset upload --source NAME --name SET --file FILE` imports UTF-8 CSV or JSON. Each row has `code`, `label` and `parent_code`. The admin also supports upload and a read-only tree. `primero_refset list` shows versions. `fetch` replaces `--file` with `--root CODE` and traverses the OPENCHS categories endpoint for category and location vocabularies. The configured source UUID, HTTPS API base and read-only bearer credential come from `OPENCHS_REFSET_SOURCE_ID`, `OPENCHS_REFSET_BASE_URL` and `OPENCHS_REFSET_TOKEN`.
 
 ### 12.3 Mapping file schema (summary)
 
