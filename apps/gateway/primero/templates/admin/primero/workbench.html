@@ -15,7 +15,20 @@
 <label><input type="checkbox" name="confirm">I confirm this mapping</label>
 <button name="action" value="row">Save row</button>
 <button name="action" value="remove_row">Remove override</button>
-</form></section>{% endif %}</div></div>{% elif editable %}
+</form></section>{% endif %}</div>
+{% if report.orphans %}
+<section><h2>Not in any attached list</h2>
+<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}">
+<ul>{% for row in report.orphans %}<li><label><input type="checkbox" name="codes" value="{{ row.openchs_code }}" {% if not editable %}disabled{% endif %}> {{ row.openchs_label|default:row.openchs_code }} ({{ row.openchs_code }})</label></li>{% endfor %}</ul>
+{% if editable %}<button name="action" value="remove_rows">Remove selected rows</button>{% endif %}</form></section>
+{% endif %}
+{% if report.redundant %}
+<section><h2>Repeats its parent — safe to remove</h2>
+<ul>{% for row in report.redundant %}<li>{{ row.label }} ({{ row.code }}) → {{ row.inherits_from }}</li>{% endfor %}</ul>
+{% if editable %}<form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}"><button name="action" value="remove_redundant">Remove redundant overrides</button></form>{% endif %}
+</section>
+{% endif %}
+</div>{% elif editable %}
 <form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ draft.revision }}">
 <button name="action" value="discover">Read destination options</button></form>{% endif %}
 <details><summary>Diff against the active mapping</summary><pre>{{ diff|default:"No changes" }}</pre></details>

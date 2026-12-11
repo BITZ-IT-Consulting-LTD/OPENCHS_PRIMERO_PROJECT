@@ -1,7 +1,8 @@
 """Resolve table-specific mappings from the immutable source tree that accompanies a snapshot."""
 
 import json
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 
 from primero.models import ReferenceSet
 
@@ -86,3 +87,37 @@ def coverage(cfg, table):
         for row in cfg.reference_rows.get(table, [])
         for result in [resolve(cfg, table, row["code"])]
     ]
+
+
+def resolution_value(cfg, table, code):
+    result = resolve(cfg, table, code)
+    if result.target is None:
+        return None
+    return result.target, cfg.lookups[table][result.code]["expected_label"]
+
+
+def without_rows(cfg, table, codes):
+    rows = {code: row for code, row in cfg.lookups[table].items() if code not in codes}
+    return replace(cfg, lookups={**cfg.lookups, table: rows})
+
+
+def coverage_report(cfg, table):
+    rows = coverage(cfg, table)
+    indexed = {row["code"]: row for row in rows}
+    counts = dict.fromkeys(("set", "inherited", "fallback", "unmapped"), 0)
+    counts.update(Counter(row["origin"] for row in rows))
+    orphans = (
+        [sheet for sheet in cfg.sheets[table] if sheet["openchs_code"] not in indexed and sheet["openchs_code"] != "*"]
+        if table in cfg.reference_trees
+        else []
+    )
+    redundant = []
+    if inherits(cfg, table):
+        for row in rows:
+            code = row["code"]
+            if row["origin"] != "set" or not row["parent_code"]:
+                continue
+            parent = resolve(cfg, table, row["parent_code"], fallback=False)
+            if parent.target and resolution_value(cfg, table, code) == resolution_value(cfg, table, row["parent_code"]):
+                redundant.append({**row, "inherits_from": parent.code})
+    return {"rows": rows, "counts": counts, "orphans": orphans, "redundant": redundant}

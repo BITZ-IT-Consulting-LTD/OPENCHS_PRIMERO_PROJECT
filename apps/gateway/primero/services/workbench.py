@@ -17,12 +17,15 @@ from primero.enums import OperationType
 from primero.mapping import activation
 from primero.mapping.config import MappingConfigError, build_mapping
 from primero.mapping.engine import Issue
-from primero.mapping.hierarchy import coverage
+from primero.mapping.hierarchy import coverage, coverage_report, resolution_value, without_rows
 from primero.models import Destination, GatewayState, MappingDraft, ReferenceSet
 
 from .submission import prepare_create, prepare_update
 from .workbench_fields import current_rules, discover_fields, edit_rule, field_suggestions, score
 from .workbench_samples import parse_sample, read_sample, sample_paths, save_sample
+
+BULK = frozenset({"rows", "remove_rows", "remove_redundant"})
+VALUE_ACTIONS = BULK | {"row", "remove_row"}
 
 
 def refuse(message):
@@ -179,7 +182,8 @@ def apply(pk, user, data, discovery=None):
     content = yaml.safe_load(raw)
     table = data.get("table", "")
     result = None
-    if action in ("tree", "row", "remove_row") and table not in cfg.lookups:
+    affected = []
+    if (action == "tree" or action in VALUE_ACTIONS) and table not in cfg.lookups:
         refuse("Unknown value table.")
     if action == "tree":
         selected = data.get("refsets")
@@ -209,43 +213,8 @@ def apply(pk, user, data, discovery=None):
             options[table] = {**specs[0], "inherit": inherited}
         else:
             options[table] = {"trees": specs, "inherit": inherited}
-    elif action in ("row", "remove_row"):
-        code = data.get("code", "")
-        codes = {r["code"] for r in cfg.reference_rows.get(table, [])} | cfg.lookups[table].keys()
-        if code not in codes and code != "*":
-            refuse("Choose a code from the tree.")
-        if not isinstance(content["lookups"][table], dict):
-            content["lookups"][table] = {
-                r["openchs_code"]: {
-                    k: v for k, v in r.items() if k not in ("openchs_code", "openchs_label") and v != ""
-                }
-                for r in cfg.sheets[table]
-                if r.get("primero_id")
-            }
-        rows = content["lookups"][table]
-        if action == "remove_row":
-            rows.pop(code, None)
-            draft.reviews.filter(table=table, source_code=code).delete()
-        else:
-            target = data.get("target")
-            choices = draft.options.get(table, {})
-            reference = data.get("reference", "").strip()
-            if (
-                target not in choices
-                or not 0 < len(reference) <= 150
-                or not reference.isprintable()
-                or not data.get("confirm")
-            ):
-                refuse("Choose a discovered option and confirm it with an approval reference.")
-            rows[code] = {
-                "primero_id": target,
-                "expected_label": choices[target],
-                "approved": True,
-                "approved_by": user.get_username(),
-                "approved_on": timezone.localdate().isoformat(),
-                "ministry_ref": reference,
-            }
-            confirm_row(draft, user, table, code, target)
+    elif action in VALUE_ACTIONS:
+        affected = edit_values(draft, user, cfg, content, table, action, data)
     elif action == "discover":
         if draft.route_id and draft.route.destination.connector_type == "rest":
             if schema is None:
@@ -347,7 +316,7 @@ def apply(pk, user, data, discovery=None):
         draft.state = "draft"
     else:
         refuse("Unknown action.")
-    if action in ("tree", "row", "remove_row", "field"):
+    if action in VALUE_ACTIONS or action in ("tree", "field"):
         draft.content = yaml.safe_dump(content)
         updated = prepared(draft)[0]
         if schema:
@@ -355,12 +324,84 @@ def apply(pk, user, data, discovery=None):
         draft.checked = {}
     draft.revision += 1
     draft.save()
-    audit(draft, user, action)
+    audit(draft, user, action, affected if action in BULK else None)
     return draft, result
 
 
-def audit(draft, user, action):
-    record("mapping_workbench", "operator", user.get_username(), data={"draft_id": draft.pk, "reason_code": action})
+def edit_values(draft, user, cfg, content, table, action, data):
+    saving = action in ("row", "rows")
+    if action == "row":
+        requested = [{"code": data.get("code"), "target": data.get("target")}]
+    elif action == "rows":
+        requested = data.get("rows")
+    elif action == "remove_row":
+        requested = [data.get("code")]
+    else:
+        requested = data.get("codes")
+    report = coverage_report(cfg, table)
+    redundant = {row["code"] for row in report["redundant"]}
+    if action == "remove_redundant" and requested is None:
+        requested = sorted(redundant)[:1000]
+    if not isinstance(requested, list) or not 1 <= len(requested) <= 1000:
+        refuse("Choose between 1 and 1,000 value rows.")
+    if saving and not all(isinstance(row, dict) and row.keys() == {"code", "target"} for row in requested):
+        refuse("Choose a code and destination option for each row.")
+    codes = [row["code"] for row in requested] if saving else requested
+    known = {row["code"] for row in report["rows"]} | {sheet["openchs_code"] for sheet in cfg.sheets[table]} | {"*"}
+    if not all(isinstance(code, str) and code in known for code in codes) or len(set(codes)) != len(codes):
+        refuse("Choose distinct codes from the table.")
+    if action == "remove_redundant":
+        candidate = without_rows(cfg, table, set(codes))
+        if set(codes) - redundant or any(
+            resolution_value(cfg, table, code) != resolution_value(candidate, table, code) for code in known
+        ):
+            refuse("Removing those rows would change a mapping result.")
+    existing = content["lookups"][table]
+    rows = (
+        existing
+        if isinstance(existing, dict)
+        else {
+            item["openchs_code"]: {
+                key: value
+                for key, value in item.items()
+                if key not in ("openchs_code", "openchs_label") and value != ""
+            }
+            for item in cfg.sheets[table]
+            if item.get("primero_id")
+        }
+    )
+    content["lookups"][table] = rows
+    if not saving:
+        for code in codes:
+            rows.pop(code, None)
+        draft.reviews.filter(table=table, source_code__in=codes).delete()
+        return codes
+    choices = draft.options.get(table, {})
+    reference = data.get("reference")
+    reference = reference.strip() if isinstance(reference, str) else ""
+    if not 0 < len(reference) <= 150 or not reference.isprintable() or data.get("confirm") not in (True, "on", "yes"):
+        refuse("Confirm the mapping with an approval reference.")
+    if not all(isinstance(row["target"], str) and row["target"] in choices for row in requested):
+        refuse("Choose a discovered option for each code.")
+    for item in requested:
+        code, target = item["code"], item["target"]
+        rows[code] = {
+            "primero_id": target,
+            "expected_label": choices[target],
+            "approved": True,
+            "approved_by": user.get_username(),
+            "approved_on": timezone.localdate().isoformat(),
+            "ministry_ref": reference,
+        }
+        confirm_row(draft, user, table, code, target)
+    return codes
+
+
+def audit(draft, user, action, affected=None):
+    data = {"draft_id": draft.pk, "reason_code": action}
+    if affected is not None:
+        data.update(count=len(affected), fields=affected)
+    record("mapping_workbench", "operator", user.get_username(), data=data)
 
 
 def confirm_row(draft, user, table, code, target):

@@ -14,7 +14,7 @@ from .connectors import connector_for
 from .connectors.errors import ConnectorError
 from .mapping import activation
 from .mapping.config import MappingConfigError
-from .mapping.hierarchy import coverage
+from .mapping.hierarchy import coverage_report
 from .mapping.transforms import TRANSFORMS
 from .models import MappingDraft, ReferenceSet, Route
 from .services import workbench
@@ -26,6 +26,8 @@ SECTIONS = {
     "tree": "value-mapping",
     "row": "value-mapping",
     "remove_row": "value-mapping",
+    "remove_rows": "value-mapping",
+    "remove_redundant": "value-mapping",
     "field": "fields",
     "suggest": "fields",
     "dismiss": "fields",
@@ -96,6 +98,8 @@ def detail(request, pk):
         data["table"] = table
         if "refsets" in request.POST or data.get("tree_picker"):
             data["refsets"] = request.POST.getlist("refsets")
+        if "codes" in request.POST:
+            data["codes"] = request.POST.getlist("codes")
         discovery = None
         if file := request.FILES.get("sample_file"):
             data["sample_file"] = file.read(settings.DATA_UPLOAD_MAX_MEMORY_SIZE + 1)
@@ -142,7 +146,8 @@ def detail(request, pk):
     except MappingConfigError as exc:
         paths = {}
         error = error or exc.problems[0]
-    rows = coverage(cfg, table) if table else []
+    report = coverage_report(cfg, table) if table else {"rows": []}
+    rows = report["rows"]
     codes = sorted((set(cfg.lookups.get(table, {})) | {r["code"] for r in rows}) - {"*"})
     if request.GET.get("unmapped"):
         rows = [r for r in rows if r["origin"] == "unmapped"]
@@ -162,6 +167,7 @@ def detail(request, pk):
             "table": table,
             "tables": cfg.lookups,
             "tree": rows,
+            "report": report,
             "codes": codes,
             "options": draft.options.get(table, {}),
             "sets": sets,
