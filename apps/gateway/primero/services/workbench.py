@@ -2,6 +2,7 @@
 
 import base64
 import json
+import re
 from pathlib import Path
 
 import yaml
@@ -32,6 +33,23 @@ def snapshot(digest):
     return GatewayState.objects.get(key=activation.snapshot_key(digest)).value
 
 
+def suggested_version(label, route_id):
+    versions = activation.used_versions(route_id)
+    pattern = re.fullmatch(r"(.*?)([0-9]+)([^0-9]*)", label)
+    if pattern:
+        prefix, number, suffix = pattern.groups()
+        start = int(number)
+    else:
+        prefix, number, suffix, start = label + ".", "", "", 0
+    while True:
+        start += 1
+        serial = str(start).zfill(len(number))
+        tail = serial + suffix
+        candidate = prefix[: 40 - len(tail)] + tail if len(tail) < 40 else serial
+        if candidate not in versions:
+            return candidate
+
+
 @transaction.atomic
 def start(user, route=None):
     pointer = activation.active_pointer(route.pk) if route else None
@@ -57,6 +75,7 @@ def start(user, route=None):
         raw["lookup_options"][table].update(source=tree["source"], version=tree["version"])
     if route and not pointer:
         raw["lookup_options"] = {}
+    raw["version"] = suggested_version(raw["version"], route.pk if route else None)
     draft = MappingDraft.objects.create(
         base_hash=cfg.hash,
         route=route,
@@ -271,6 +290,22 @@ def apply(pk, user, data, discovery=None):
         for name in cfg.reference_trees:
             if any(r["origin"] == "unmapped" for r in coverage(cfg, name)):
                 refuse("Resolve uncovered source codes before submission.")
+        version = data.get("version", cfg.version)
+        if (
+            not isinstance(version, str)
+            or version != version.strip()
+            or not (0 < len(version) <= 40)
+            or not version.isprintable()
+        ):
+            refuse("Enter a version label from 1 to 40 printable characters.")
+        if version in activation.used_versions(draft.route_id):
+            refuse("Choose a version label that has not been activated on this route.")
+        if version != cfg.version:
+            content["version"] = version
+            draft.content = yaml.safe_dump(content)
+            updated = prepared(draft)[0]
+            new_stamp = schema.stamp(updated.hash) if schema else updated.hash
+            draft.checked = {kind: new_stamp for kind, stamp in draft.checked.items() if stamp == check_stamp}
         draft.state = "submitted"
     elif action == "approve":
         if any(draft.checked.get(k) != check_stamp for k in required_runs):

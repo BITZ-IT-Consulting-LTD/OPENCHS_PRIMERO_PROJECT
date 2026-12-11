@@ -33,6 +33,7 @@ log = logging.getLogger("primero.mapping")
 
 ACTIVE_KEY = "mapping_active"
 HISTORY_KEY = "mapping_history"
+VERSION_KEY = "mapping_versions"
 HISTORY_LIMIT = 200
 AUTO_ACTOR = "auto-activate"
 
@@ -182,12 +183,23 @@ def production_problems(cfg: MappingConfig, by: str, approved_by: str | None) ->
 # -- activation ----------------------------------------------------------------------
 
 
+def used_versions(route_id=None) -> set[str]:
+    versions = (
+        GatewayState.objects.filter(key=_scope_key(VERSION_KEY, route_id)).values_list("value", flat=True).first() or []
+    )
+    return set(versions) | {entry["version"] for entry in history(route_id)}
+
+
 def _push_history(entry: dict, route_id=None) -> None:
     row, _ = GatewayState.objects.select_for_update().get_or_create(
         key=_scope_key(HISTORY_KEY, route_id), defaults={"value": {}}
     )
     entries = (row.value or {}).get("entries", [])
     entries.append(entry)
+    key = _scope_key(VERSION_KEY, route_id)
+    used = GatewayState.objects.filter(key=key).values_list("value", flat=True).first() or []
+    versions = sorted(set(used) | {item["version"] for item in entries})
+    GatewayState.objects.update_or_create(key=key, defaults={"value": versions})
     row.value = {"entries": entries[-HISTORY_LIMIT:]}
     row.save(update_fields=["value", "updated_at"])
 
@@ -251,8 +263,11 @@ def activate_prepared(cfg, yaml_bytes, csvs, *, by, approved_by=None, auto=False
             key=_scope_key(ACTIVE_KEY, route_id), defaults={"value": {}}
         )
         current = active_pointer(route_id) or {}
-        if expected_base is not None and current.get("hash", "") != expected_base:
-            raise MappingConfigError(["The active mapping changed; start a new draft."])
+        if expected_base is not None:
+            if current.get("hash", "") != expected_base:
+                raise MappingConfigError(["The active mapping changed; start a new draft."])
+            if cfg.version in used_versions(route_id):
+                raise MappingConfigError(["Choose a version label that has not been activated on this route."])
         if auto and current.get("hash"):
             return {"hash": current["hash"], "version": current.get("version"), "changed": False, "diff": {}}
         old = None

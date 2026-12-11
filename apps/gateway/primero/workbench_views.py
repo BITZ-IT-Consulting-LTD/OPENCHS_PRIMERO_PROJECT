@@ -22,6 +22,19 @@ from .services.connection_config import ready_connection
 from .services.workbench_fields import discover_fields, field_grid
 from .services.workbench_samples import sample_paths
 
+SECTIONS = {
+    "tree": "value-mapping",
+    "row": "value-mapping",
+    "remove_row": "value-mapping",
+    "field": "fields",
+    "suggest": "fields",
+    "dismiss": "fields",
+    "sample": "samples",
+    "submit": "approval",
+    "approve": "approval",
+    "reject": "approval",
+}
+
 
 def selected_route(value):
     if not value:
@@ -110,7 +123,8 @@ def detail(request, pk):
                 discovery = workbench.destination_options(cfg, schema), discover_fields(cfg, schema)
             draft, result = workbench.apply(pk, user, data, discovery)
             if result is None:
-                return redirect(request.get_full_path())
+                section = SECTIONS.get(data.get("action"))
+                return redirect(request.get_full_path() + (f"#{section}" if section else ""))
             lookup_trace = result.lookup_trace
             preview = json.dumps(
                 {"bodies": result.payload_bundle, "issues": [i.as_dict() for i in result.issues]}, indent=2, default=str
@@ -130,6 +144,15 @@ def detail(request, pk):
     codes = sorted((set(cfg.lookups.get(table, {})) | {r["code"] for r in rows}) - {"*"})
     if request.GET.get("unmapped"):
         rows = [r for r in rows if r["origin"] == "unmapped"]
+    tree = cfg.reference_trees.get(table, {})
+    sets = ReferenceSet.objects.select_related("source")
+    if draft.route_id:
+        sets = sets.filter(source_id=draft.route.source_id)
+    attached_versions = set(
+        sets.filter(source__name=tree.get("source"), name=tree.get("name"), version=tree.get("version")).values_list(
+            "pk", flat=True
+        )
+    )
     response = TemplateResponse(
         request,
         "admin/primero/workbench.html",
@@ -142,9 +165,10 @@ def detail(request, pk):
             "tree": rows,
             "codes": codes,
             "options": draft.options.get(table, {}),
-            "sets": ReferenceSet.objects.select_related("source").filter(source=draft.route.source)
-            if draft.route_id
-            else ReferenceSet.objects.select_related("source"),
+            "sets": sets,
+            "attached_versions": attached_versions,
+            "inherits": cfg.lookup_options.get(table, {}).get("inherit", True),
+            "version": cfg.version,
             "editable": draft.editor_id == user.pk
             and draft.state == "draft"
             and user.has_perm("primero.change_mappingdraft"),

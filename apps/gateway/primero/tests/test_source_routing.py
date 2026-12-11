@@ -190,7 +190,7 @@ def test_route_workbench_approves_and_rolls_back_only_its_route(settings, tmp_pa
     draft.refresh_from_db()
     assert activation.active_pointer(route.pk)["hash"] == draft.activated_hash
     raw = yaml.safe_load(admin_client.get(reverse("gateway-mapping-export"), {"route": route.pk}).content)
-    assert raw["version"] == "route-old"
+    assert raw["version"] == "route-old.1"
     activation.activate(mapping_file(settings, tmp_path, "route-new"), by="synthetic", route_id=route.pk)
     assert (
         admin_client.post(reverse("gateway-mapping-rollback"), {"route": route.pk, "hash": old["hash"]}).status_code
