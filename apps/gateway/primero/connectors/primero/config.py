@@ -3,6 +3,10 @@
 import os
 from dataclasses import dataclass
 
+import requests
+from django.conf import settings
+
+from primero.connectors.auth import certificate_names, certificate_pair, missing_env, safe_text
 from primero.connectors.endpoint_policy import (
     configure_session,
     endpoint_policy,
@@ -20,6 +24,12 @@ class PrimeroConfig:
     auth_mode: str = "basic"
     username_env: str = ""
     secret_env: str = ""
+    token_url: str = ""
+    client_id_env: str = ""
+    client_secret_env: str = ""
+    scope: str = ""
+    client_cert_env: str = ""
+    client_key_env: str = ""
     module_id: str = "primeromodule-cp"
     connect_timeout: float = 5
     read_timeout: float = 30
@@ -28,14 +38,22 @@ class PrimeroConfig:
     def validate(self, *, resolve=False):
         validate_origin(self.base_url, resolve=resolve)
         endpoint_policy()
-        if self.auth_mode not in ("basic", "session", "bearer"):
-            raise ValueError("Use Basic, session or bearer authentication.")
-        if self.auth_mode == "bearer":
-            if self.username_env:
-                raise ValueError("Bearer authentication uses a token only.")
-            validate_credential_bindings(self.base_url, self.secret_env)
+        if self.auth_mode not in ("basic", "session", "bearer", "idp"):
+            raise ValueError("Use Basic, session, bearer or IdP authentication.")
+        if self.auth_mode == "idp":
+            if self.username_env or self.secret_env or not safe_text(self.scope, 256):
+                raise ValueError("Use the IdP credential names for IdP authentication.")
+            validate_origin(self.token_url, resolve=resolve)
+            validate_credential_bindings(self.token_url, self.client_id_env, self.client_secret_env)
         else:
-            validate_credential_bindings(self.base_url, self.username_env, self.secret_env)
+            if self.token_url or self.client_id_env or self.client_secret_env or self.scope:
+                raise ValueError("Set IdP options only for IdP authentication.")
+            if self.auth_mode == "bearer" and self.username_env:
+                raise ValueError("Bearer authentication uses a token only.")
+            validate_credential_bindings(self.base_url, *self._auth_names())
+        if names := certificate_names(self.client_cert_env, self.client_key_env):
+            validate_credential_bindings(self.base_url, *names)
+            certificate_pair(*names, allow_missing=True)
         if self.ca_bundle and not os.path.isabs(self.ca_bundle):
             raise ValueError("Use an absolute CA bundle path.")
         if not (0 < self.connect_timeout <= 30 and 0 < self.read_timeout <= 120):
@@ -48,31 +66,51 @@ class PrimeroConfig:
         ):
             raise ValueError("Invalid module ID.")
 
+    def _auth_names(self):
+        if self.auth_mode == "idp":
+            return self.client_id_env, self.client_secret_env
+        if self.auth_mode == "bearer":
+            return (self.secret_env,)
+        return self.username_env, self.secret_env
+
+    def credential_names(self):
+        return self._auth_names() + certificate_names(self.client_cert_env, self.client_key_env)
+
     def missing_secrets(self):
-        names = (self.secret_env,) if self.auth_mode == "bearer" else (self.username_env, self.secret_env)
-        return [name for name in names if not os.environ.get(name)]
+        return missing_env(self.credential_names())
 
     def make_client(self):
         from primero.connectors.errors import AuthError
 
+        self.validate()
         if self.missing_secrets():
             raise AuthError("destination_secret_missing")
-        self.validate()
-        base = self.base_url
         http = PrimeroHttp(
             HttpConfig(
-                base_url=base,
+                base_url=self.base_url,
                 verify=self.ca_bundle or True,
                 connect_timeout=self.connect_timeout,
                 read_timeout=self.read_timeout,
             )
         )
         configure_session(http.session)
-        secret = os.environ[self.secret_env]
+        if cert := certificate_pair(self.client_cert_env, self.client_key_env):
+            http.session.cert = cert
         auth = {
             "AUTH_MODE": "idp" if self.auth_mode == "bearer" else self.auth_mode,
-            "BEARER_TOKEN": secret if self.auth_mode == "bearer" else "",
+            "BEARER_TOKEN": os.environ.get(self.secret_env, "") if self.auth_mode == "bearer" else "",
             "USERNAME": os.environ.get(self.username_env, ""),
-            "PASSWORD": secret,
+            "PASSWORD": os.environ.get(self.secret_env, ""),
         }
+        if self.auth_mode == "idp":
+            token_session = configure_session(requests.Session())
+            auth.update(
+                IDP_TOKEN_URL=self.token_url,
+                IDP_CLIENT_ID=os.environ[self.client_id_env],
+                IDP_CLIENT_SECRET=os.environ[self.client_secret_env],
+                IDP_SCOPE=self.scope,
+                IDP_POST=token_session.post,
+                CA_BUNDLE=self.ca_bundle or True,
+                AUTH_PAUSE_SECONDS=settings.PRIMERO["AUTH_PAUSE_SECONDS"],
+            )
         return PrimeroClient(http, build_authenticator(http, auth), module_id=self.module_id)

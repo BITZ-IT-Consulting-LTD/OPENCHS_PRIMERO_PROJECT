@@ -461,6 +461,7 @@ class ReferenceConnection(models.Model):
     base_url = models.URLField(max_length=500)
     root = models.CharField(max_length=32)
     secret_env = models.CharField(max_length=128)
+    auth_config = models.JSONField(default=dict, blank=True)
     refresh_minutes = models.PositiveIntegerField(default=1440)
     enabled = models.BooleanField(default=True)
     latest = models.ForeignKey("ReferenceSet", on_delete=models.PROTECT, null=True, editable=False)
@@ -520,6 +521,7 @@ class ConfigChange(models.Model):
     class Kind(models.TextChoices):
         DESTINATION = "destination"
         ROUTE = "route"
+        REFERENCE = "reference"
 
     kind = models.CharField(max_length=12, choices=Kind.choices)
     proposed = models.JSONField()

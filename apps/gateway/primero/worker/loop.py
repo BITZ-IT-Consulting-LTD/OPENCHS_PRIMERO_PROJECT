@@ -43,6 +43,7 @@ class Worker:
         self.started_at = timezone.now()
         self._stop = False
         self._drift_blocked = False
+        self._configured_connectors = {}
 
     def stop(self, *_):
         log.info("worker %s stopping", self.worker_id)
@@ -87,20 +88,24 @@ class Worker:
             .exclude(pk=LEGACY_DESTINATION)
             .order_by("pk")
         )
+        current_connectors = {}
         for destination in destinations:
             config = ready_connection(destination)
             if config is None:
                 continue
-            options = (
-                {"client": config.make_client()}
-                if destination.connector_type == "primero"
-                else {
-                    "config": config,
-                    "route_key": destination.pk,
-                }
-            )
-            connector = connector_for(destination.connector_type, **options)
+            cached = self._configured_connectors.get(destination.pk)
+            if cached and cached[0] == config:
+                connector = cached[1]
+            else:
+                options = (
+                    {"client": config.make_client()}
+                    if destination.connector_type == "primero"
+                    else {"config": config, "route_key": destination.pk}
+                )
+                connector = connector_for(destination.connector_type, **options)
+            current_connectors[destination.pk] = config, connector
             processed += self._deliver_to(connector, cfg, destination.pk, (), destination=destination, config=config)
+        self._configured_connectors = current_connectors
         return processed
 
     def _deliver_to(self, connector, cfg, destination_id, drift_errors, *, destination=None, config=None):

@@ -4,6 +4,8 @@ No automatic retries at this layer; retries are owned by the worker (section 10.
 Request and response bodies are never logged.
 """
 
+import base64
+import binascii
 import logging
 import ssl
 import time
@@ -73,7 +75,25 @@ class PrimeroHttp:
         log.info("primero %s %s -> %s in %sms", method, _path_template(path), response.status_code, elapsed_ms)
         if 200 <= response.status_code < 300:
             return response
-        raise classify_response(response, method)
+        sensitive = _request_credentials(headers, self.session.cookies, json if path == "tokens" else None)
+        raise classify_response(response, method, sensitive=sensitive)
+
+
+def _request_credentials(headers, cookies, login):
+    values = [cookie.value for cookie in cookies]
+    values.append(headers.get("X-CSRF-Token"))
+    auth = headers.get("Authorization", "")
+    scheme, _, credential = auth.partition(" ")
+    values.extend((auth, credential))
+    if scheme == "Basic":
+        try:
+            values.extend(base64.b64decode(credential, validate=True).decode().split(":", 1))
+        except (UnicodeError, binascii.Error):
+            pass
+    if isinstance(login, dict):
+        user = login.get("user", {})
+        values.extend((user.get("user_name"), user.get("password")))
+    return [value for value in values if value]
 
 
 def classify_exception(exc: requests.RequestException, method: str) -> errors.ConnectorError:
@@ -90,9 +110,9 @@ def classify_exception(exc: requests.RequestException, method: str) -> errors.Co
     return errors.UncertainError(name, circuit_signal=True)
 
 
-def classify_response(response: requests.Response, method: str) -> errors.ConnectorError:
+def classify_response(response: requests.Response, method: str, *, sensitive=()) -> errors.ConnectorError:
     status = response.status_code
-    code, field = _error_details(response)
+    code, field = _error_details(response, sensitive=sensitive)
     kwargs = {"http_status": status, "code": code, "field": field, "retry_after": _retry_after(response)}
     if status == 401:
         return errors.AuthError("unauthorized", **kwargs)
@@ -136,7 +156,7 @@ def _connect_stage(exc: BaseException) -> bool:
     return False
 
 
-def _error_details(response: requests.Response) -> tuple[str | None, str | None]:
+def _error_details(response: requests.Response, *, sensitive=()) -> tuple[str | None, str | None]:
     """Read Primero's error body `{errors: [{status, resource, detail?, message}]}`.
 
     Returns the status Primero reports and the field(s): for a 422 `detail` is a list of
@@ -148,9 +168,18 @@ def _error_details(response: requests.Response) -> tuple[str | None, str | None]
         status, detail = first.get("status"), first.get("detail")
     except (ValueError, AttributeError, IndexError, TypeError):
         return None, None
+
+    def safe(value, limit):
+        if value is None:
+            return None
+        text = str(value)
+        if any(secret == text or len(secret) >= 4 and secret in text for secret in sensitive):
+            return None
+        return text[:limit] or None
+
     if isinstance(detail, (list, tuple)):
-        detail = ",".join(str(item)[:60] for item in detail[:10])
-    return (str(status)[:64] if status is not None else None, str(detail)[:120] if detail else None)
+        detail = ",".join(value for item in detail[:10] if (value := safe(item, 60)))
+    return safe(status, 64), safe(detail, 120)
 
 
 def _retry_after(response: requests.Response) -> int | None:

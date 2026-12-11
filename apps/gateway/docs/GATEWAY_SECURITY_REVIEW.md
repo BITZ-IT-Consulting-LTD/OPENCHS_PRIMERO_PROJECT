@@ -1,6 +1,6 @@
 # Gateway admin and outbound security review
 
-Reviewed on 11 December 2026 against the Phase 4 gateway. The review covers Django admin permissions, proposal and mapping approval, configured Primero and REST destinations, scheduled reference refresh and signed callback transport. Local tests use synthetic records and mock services.
+Reviewed on 11 December 2026 against the configured gateway authentication and transport. The review covers Django admin permissions, proposal and mapping approval, configured Primero and REST destinations, scheduled reference refresh and signed callback transport. Local tests use synthetic records and mock services.
 
 ## Changes made
 
@@ -15,6 +15,8 @@ Reviewed on 11 December 2026 against the Phase 4 gateway. The review covers Djan
 - Connection proposals separate submission from approval. The production policy requires a second user. The admin ignores an approval action from a proposer without approval permission and refuses a POST missing a CSRF token.
 - REST schema files are bounded at 128 KiB. Discovery is offline, and request-schema references must stay within the uploaded document and be acyclic. The approval record retains field metadata only. Mapping approval refuses dry runs checked against an older schema.
 - Mapping edits require the editor and change permission. Approvers can review and publish without edit access. Workbench uploads preserve the base mapping's protected and never-send fields. Synthetic samples are encrypted and expire.
+- Destination, reference and IdP proposals validate the selected authentication. API key and HMAC headers cannot conflict with reserved headers or the configured idempotency header. OAuth tokens stay in memory. Only one resource 401 retry is attempted with a fresh token.
+- Client TLS uses paired host-bound environment names for absolute local files. The resource session sends its certificate with server verification enabled. The token request uses the approved issuer without that client certificate.
 - Destination and OAuth URLs must use approved HTTPS hosts. The transport checks all resolved addresses and uses a checked address for the connection. Local, private and other non-public addresses require explicit approved networks. The connector sends with redirects disabled and certificate verification enabled.
 - API status and referral lookups enforce source ownership. Configured routes require a data-sharing reference, an approver, an enabled destination and an allowed operation type.
 - Callback bodies are signed and contain operation status metadata. Send retries reuse the frozen body and event ID. Reference refresh keeps the active mapping and raises a drift alert for missing covered codes.

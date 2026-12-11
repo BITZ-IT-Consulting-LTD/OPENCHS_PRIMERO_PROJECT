@@ -36,4 +36,6 @@ if [ "${SKIP_MIGRATIONS:-0}" != "1" ]; then
     python manage.py collectstatic --noinput >/dev/null
 fi
 
+python manage.py check --database default --fail-level ERROR
+
 exec "$@"

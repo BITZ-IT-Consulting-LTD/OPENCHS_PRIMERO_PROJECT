@@ -4,9 +4,14 @@ from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import ValidationError
 
+from .connectors import connector_for
+from .connectors.auth import env_status
+from .connectors.primero.client import PrimeroClient
 from .connectors.rest_schema import MAX_DOCUMENT_BYTES, SchemaError, extract_document
-from .models import ConfigChange, Destination, Route
+from .destinations import LEGACY_DESTINATION
+from .models import ConfigChange, Destination, ReferenceConnection, Route
 from .services import connection_config
+from .services.openchs_reference import test_reference_connection
 
 
 class ConnectionProposalForm(forms.ModelForm):
@@ -36,6 +41,20 @@ class ConnectionProposalForm(forms.ModelForm):
 
     def clean(self):
         data = super().clean()
+        # A rejected submission must never reflect an accidentally pasted secret in the textarea.
+        try:
+            return self._clean_proposal(data)
+        except ValidationError:
+            self._clear_proposal_input()
+            raise
+
+    def _clear_proposal_input(self):
+        self.data = self.data.copy()
+        self.data[self.add_prefix("proposed")] = ""
+
+    def _clean_proposal(self, data):
+        if "proposed" not in data and self.is_bound:
+            self._clear_proposal_input()
         if "kind" in data and "proposed" in data:
             proposal = data["proposed"]
             if upload := data.get("schema_file"):
@@ -53,6 +72,7 @@ class ConnectionProposalForm(forms.ModelForm):
                     )
                 except SchemaError as exc:
                     self.add_error("schema_file", str(exc))
+                    self._clear_proposal_input()
                     return data
             change = ConfigChange(kind=data["kind"], proposed=proposal)
             connection_config.prepare(change)
@@ -63,8 +83,17 @@ class ConnectionProposalForm(forms.ModelForm):
 @admin.register(ConfigChange)
 class ConfigChangeAdmin(admin.ModelAdmin):
     form = ConnectionProposalForm
+    readonly_fields = ("credential_state",)
     list_display = ("id", "kind", "created_by", "created_at", "approved_by", "approved_at")
     actions = ("approve_proposals",)
+
+    @admin.display(description="Credential environment")
+    def credential_state(self, obj):
+        proposal = obj.proposed.get("connection", {}) if obj else {}
+        if not isinstance(proposal, dict):
+            return "None"
+        states = env_status(value for key, value in proposal.items() if key.endswith("_env"))
+        return ", ".join(f"{name}: {status}" for name, status in states) or "None"
 
     def has_approve_permission(self, request):
         return request.user.has_perm("primero.approve_configchange")
@@ -103,9 +132,66 @@ class ReadOnlyAdmin(admin.ModelAdmin):
         return False
 
 
+class ConnectionStatusAdmin(ReadOnlyAdmin):
+    readonly_fields = ("credential_state",)
+    actions = ("test_connections",)
+
+    def has_connection_test_permission(self, request):
+        from .admin import is_operator
+
+        return self.has_view_permission(request) and (
+            is_operator(request.user) or request.user.has_perm("primero.approve_configchange")
+        )
+
+    @admin.display(description="Credential environment")
+    def credential_state(self, obj):
+        return ", ".join(f"{name}: {status}" for name, status in self.credential_status(obj)) or "None"
+
+    @admin.action(permissions=["connection_test"], description="Test connection")
+    def test_connections(self, request, queryset):
+        for connection in queryset:
+            try:
+                self.check_connection(connection)
+            except Exception:
+                # Do not render exceptions or server responses in admin messages.
+                self.message_user(request, "Connection test failed. Check its approved configuration.", messages.ERROR)
+            else:
+                self.message_user(request, "Connection test passed.", messages.SUCCESS)
+
+
 @admin.register(Destination)
-class DestinationAdmin(ReadOnlyAdmin):
-    list_display = ("name", "code", "connector_type", "environment", "enabled")
+class DestinationAdmin(ConnectionStatusAdmin):
+    list_display = ("name", "code", "connector_type", "environment", "enabled", "credential_state")
+
+    @staticmethod
+    def credential_status(destination):
+        return connection_config.destination_credential_status(destination)
+
+    @staticmethod
+    def check_connection(destination):
+        if destination.pk == LEGACY_DESTINATION:
+            PrimeroClient.from_settings().get_forms()
+        else:
+            config = connection_config.configured_destination(destination)
+            if destination.connector_type == "primero":
+                config.make_client().get_forms()
+            else:
+                connector_for("rest", config=config, route_key=destination.pk).health()
+
+
+@admin.register(ReferenceConnection)
+class ReferenceConnectionAdmin(ConnectionStatusAdmin):
+    list_display = ("name", "source", "enabled", "credential_state")
+
+    @staticmethod
+    def credential_status(connection):
+        return env_status(
+            value
+            for key, value in {"secret_env": connection.secret_env, **connection.auth_config}.items()
+            if key.endswith("_env")
+        )
+
+    check_connection = staticmethod(test_reference_connection)
 
 
 @admin.register(Route)

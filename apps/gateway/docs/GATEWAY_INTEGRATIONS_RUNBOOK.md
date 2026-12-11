@@ -49,12 +49,23 @@ In **Connection proposals**, add a destination proposal. Use an unused `code`, a
 
 | Connector | Connection settings |
 | --- | --- |
-| Primero | `base_url` is the HTTPS API v2 base. Use `auth_mode` of `basic`, `session` or `bearer` and host-bound `secret_env`. Basic and session also need `username_env`. Agree receiving users and required forms and lookups with the Primero team. |
+| Primero | `base_url` is the HTTPS API v2 base. Choose the authentication and host-bound environment names from the table below. Agree receiving users and required forms and lookups with the Primero team. |
 | REST | Supply `base_url` and `create_path`. Set `reconcile_path` and `update_path` with `{remote_id}` where required. Confirm `id_field`, `response_id_path` and `idempotency_header` with the destination team. Configure `auth_mode` and its bound credential names as agreed. |
 
 For REST, attach the API contract to the destination proposal using **REST schema file** and select its format. The file can be up to 128 KiB. Use a standalone JSON Schema for the create body, an OpenAPI 3 JSON or YAML document for the configured create and update methods and paths, or a synthetic request body to infer optional create fields. OpenAPI must describe an `application/json` body. Upload the relevant contract with local references and explicit top-level fields. Put field constraints in the referenced schema. Provide a simplified request schema if the full contract uses schema composition. Review the extracted field metadata on the proposal before approval.
 
 An authorised approver selects **Approve selected connection proposals**. Production requires a different person. Then propose and approve a route with `source`, `code`, `destination`, `enabled`, `operation_types` and `data_sharing_reference`. Use `create_referral` and add `send_update` only when implemented for that destination. Use a new destination code and route when changing an endpoint that already has referrals. Existing referrals keep their original route for updates.
+
+### Choosing an auth mode
+
+| Connection | Mode and settings |
+| --- | --- |
+| Primero | Use `basic` or `session` with `username_env` and `secret_env`, `bearer` with `secret_env`, or `idp` with `token_url`, `client_id_env`, `client_secret_env` and optional `scope`. |
+| REST | Use `none`, `basic` or `bearer` as agreed. API key takes `secret_env`, `api_key_header` and optional `api_key_prefix`. OAuth takes `token_url`, `username_env` and `secret_env` with optional `oauth_scope`, `oauth_audience` and `oauth_client_auth`. HMAC takes `secret_env` and optional `hmac_header`, `hmac_algorithm`, `hmac_template` and `hmac_timestamp_header`. |
+| OPENCHS reference | A reference proposal accepts `bearer`, `basic`, `api_key` or `oauth`. Use read-only credentials and the same field names as REST. |
+| Client TLS | REST and Primero accept `client_cert_env` and `client_key_env` together. Bind both names to the resource host and set their values to mounted absolute file paths. |
+
+After approval, select **Test connection** in **Destinations** or **Reference connections**. Confirm each name shows **set**. REST uses the configured health path and authenticates with the approved mode. For OAuth, bind the credentials to the issuer host separately from the resource host.
 
 ## 4. Prepare and activate the mapping
 

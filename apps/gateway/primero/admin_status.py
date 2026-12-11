@@ -20,6 +20,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
 from .admin import can_view, is_operator, status_badge
+from .connectors.auth import env_status
 from .connectors.errors import ConnectorError
 from .connectors.primero.client.api import PrimeroClient
 from .enums import PENDING_STATUSES, OperationStatus
@@ -28,10 +29,17 @@ from .mapping import activation, drift
 from .mapping.config import get_mapping, mapping_ready
 from .models import Alert, GatewayState, JobRun, Operation, WorkerHeartbeat
 
-SECRET_SETTINGS = ("PASSWORD", "PAYLOAD_KEYS", "UUID_NAMESPACE")
+SECRET_SETTINGS = (
+    "USERNAME",
+    "PASSWORD",
+    "BEARER_TOKEN",
+    "IDP_CLIENT_ID",
+    "IDP_CLIENT_SECRET",
+    "PAYLOAD_KEYS",
+    "UUID_NAMESPACE",
+)
 SHOWN_SETTINGS = (
     "BASE_URL",
-    "USERNAME",
     "CONNECT_TIMEOUT",
     "READ_TIMEOUT",
     "WORKER_BATCH",
@@ -174,6 +182,7 @@ def _mapping_panel() -> dict:
 def _settings_rows() -> list[tuple[str, str]]:
     rows = [(name, str(settings.PRIMERO[name])) for name in SHOWN_SETTINGS]
     rows += [(name, "set" if settings.PRIMERO[name] else "not set") for name in SECRET_SETTINGS]
+    rows += env_status(settings.PRIMERO[name] for name in ("CLIENT_CERT_ENV", "CLIENT_KEY_ENV"))
     return rows
 
 

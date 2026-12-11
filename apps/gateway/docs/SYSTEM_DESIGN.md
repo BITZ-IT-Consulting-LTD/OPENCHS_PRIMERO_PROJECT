@@ -859,6 +859,8 @@ Native Primero issues **no token**: `POST /api/v2/tokens` answers `{id, user_nam
 - the login itself is protected, and 401 (no valid session) is answered before the CSRF check, so the cookie comes from the public `GET /api/v2/primero` (`skip_before_action :authenticate_user!`, `primero_controller.rb:5`), which also starts the session;
 - Devise discards the session's token at login (`clean_up_csrf_token_on_authentication`, `devise.rb:96-100`), so the cookie held from before the login is stale: a second `GET /primero` after the login fetches a valid one. Every later response refreshes the cookie in the jar, and the header is built from the jar on each request. With protection off no cookie is set and no header is sent.
 
+Configured Primero destinations use `basic`, `session`, `bearer` or `idp`. IdP takes `token_url`, `client_id_env`, `client_secret_env` and optional `scope`. The approved token host is bound to both variable names. Configured and environment-based IdP use the same `BearerAuth` and its at-most-once re-authentication on 401. The worker retains the authenticated connector while its approved settings match. Optional client TLS uses a certificate and key on resource requests. Server verification and TLS 1.2 or newer apply.
+
 Rules that hold in every mode:
 - **`DELETE /tokens` is never called** (not even on shutdown): upstream's `expire_other_user_sessions` then expires every other session of that user, logging out all other gateway processes. `client.logout()` is a no-op.
 - **Account lockout:** Devise `:lockable` locks the account for 30 minutes after 6 failed logins, and with Basic every request is a login. A refused credential therefore **pauses**: the process stops sending credentials for `PRIMERO_AUTH_PAUSE_SECONDS` (default 1800), and the circuit opens with reason `auth` and probes no sooner than the same pause (audit `auth_paused`). A wrong password is never retried in a loop. Re-login on a 401 happens once, and only where a 401 can mean "session or token expired" (`session`, `idp` with client credentials).
@@ -1723,7 +1725,11 @@ The destination host list is `GATEWAY_DESTINATION_ALLOWED_HOSTS`. `GATEWAY_OUTBO
 
 To configure a connection, set the approved hostname and credential variables on the host. In Django admin, open Connection proposals and add a destination proposal with its code, name, connector type, environment, enabled flag and connection settings. For REST supply `base_url` and `create_path` and, when available, `reconcile_path` and `update_path`. For Primero supply `base_url`, auth mode and the credential variable names. Approve the proposal, then propose the source, route code, destination, permitted operation types and data-sharing reference. The approval screen records who authorised each change. Create a new routed source with `primero_client_key create NAME --source-routing --display-name "Display name"`. Keep the existing credential for default Primero traffic. Activate a mapping in the Mapping workbench by choosing the route before creating a draft. The equivalent CLI uses `primero_mapping activate --route ID --file PATH`, with `history --route ID` and `rollback --route ID` for inspection and recovery. Each route has its own active pointer and approval history. Accepted operations retain their mapping snapshot, including across worker retries. Explicit-route status feeds and callbacks carry the `destination` code and legacy responses keep their original shape. Use the mock fixtures for delivery and reconciliation verification.
 
-To schedule a reference-list refresh, approve the HTTPS host and set a read-only token in the scheduler environment. Configure `primero_refset configure --source NAME --name SET --root ID --base-url URL --secret-env ENV_NAME --refresh-minutes 1440`. The scheduler stores immutable versions and tracks the most recently observed version for that source. A removed code covered by a pinned mapping opens a reference drift alert. Refresh leaves mapping activation under operator approval. Use `primero_refset disable --source NAME --name SET` to stop a connection.
+REST connections support `none`, `basic`, `bearer`, `api_key`, `oauth` and `hmac`. The header and optional prefix for API keys use `api_key_header` and `api_key_prefix`. OAuth uses `token_url`, `username_env` and `secret_env`, optional `oauth_scope` and `oauth_audience`, and `oauth_client_auth` of `client_secret_basic` (default) or `client_secret_post`. Tokens are cached and refreshed before expiry. A resource 401 causes at most one fresh token and retry with the same body and idempotency key. HMAC uses `hmac_header`, `hmac_algorithm`, `hmac_template` and optional `hmac_timestamp_header`. The default remains `X-Gateway-Signature` with `t=<unix>,v1=<hex HMAC-SHA256(timestamp.body)>`. The `body` template sends the hex digest alone. Header names cannot take the place of reserved or idempotency headers.
+
+Configured REST and Primero use `client_cert_env` and `client_key_env` for optional mTLS. Both names are host-bound and their values point to existing absolute local files. The environment-configured Primero can use `PRIMERO_CLIENT_CERT_ENV` and `PRIMERO_CLIENT_KEY_ENV`. The token endpoint does not receive the resource server's client certificate.
+
+To schedule a reference-list refresh, approve the HTTPS host and set a read-only credential in the scheduler environment. A reference connection proposal accepts bearer (default), Basic, API key and OAuth using the REST names above. Configure `primero_refset configure --source NAME --name SET --root ID --base-url URL --secret-env ENV_NAME --refresh-minutes 1440`. The scheduler stores immutable versions and tracks the most recently observed version for that source. A removed code covered by a pinned mapping opens a reference drift alert. Refresh leaves mapping activation under operator approval. Use `primero_refset disable --source NAME --name SET` to stop a connection.
 
 ### 12.3 Mapping file schema (summary)
 
@@ -1763,7 +1769,7 @@ Mapping changes are safeguarding decisions that need review, not a form. The cos
 |---|---|
 | Mapping | Version, hash, load time, schema/semantic validation result, approval reference |
 | Settings | Each Tier 2 setting's value. Tier 1 secrets show only "set / not set" |
-| Primero connection | "Test connection" button → login + `GET /forms`; shows success/failure, error class, latency. No data |
+| Connection | Test connection reads Primero forms, a REST health resource or the reference tree root through the approved authentication. Admin reports an outcome and shows credential variable names with set or not set status. |
 | Drift | Last drift check time and result |
 | Worker | Heartbeats, versions, last claim time |
 | Queue | Counts by status, oldest due item, unresolved count, open alerts |
@@ -1781,7 +1787,8 @@ A second read-only page, `/admin/primero/mapping/`, shows the active mapping in 
 | Someone other than OPENCHS calls the API | Hashed client keys, IP allow-list (nginx + per key), TLS, throttling |
 | Key leakage | Keys shown once at creation; hashed at rest; rotation and revocation command; `last_used_at` monitoring |
 | Replay / duplicate submissions | Idempotency keys + fingerprint |
-| Interception to/from Primero | TLS 1.2+, verified certificates, no override switch |
+| Interception on configured outbound connections | TLS 1.2 or newer, verified server certificates, checked addresses, redirects disabled and optional client certificates on Primero and REST resource requests |
+| Credential exposure | Proposals store host-bound variable names. OAuth responses and credentials are used in process memory. Admin reports name and presence only. Missing enabled-connection names are reported at startup. |
 | Gateway account misuse in Primero | Dedicated least-privilege role: create, write approved forms, refer, read own records; no search, export, approval or admin |
 | Data exposure at rest | Only the mapped payload is stored, Fernet-encrypted, deleted on completion; encrypted backups |
 | Data exposure in logs / errors | Redacting filter and formatter on the root, Django and gunicorn loggers (`gunicorn.conf.py`); exceptions are logged as class name and stack frames only (no message, no locals); no body logging; Primero error `message` dropped; API errors carry field paths, not values |
@@ -1795,7 +1802,7 @@ A second read-only page, `/admin/primero/mapping/`, shows the active mapping in 
 | Credential guessing, incident detection (DSR-10) | Failed client authentications are counted (in the shared cache; in the process while the cache is down, so the limits fail closed) and an alert opens above `PRIMERO_AUTH_FAIL_ALERT_THRESHOLD`. The audit trail gets a bounded number of rows (`auth_failed`, key-id prefix only): per source and window one row at the 1st, 10th, 100th ... failure with the running count, and at most 6 rows per event type and window, so an unauthenticated caller cannot grow the chain or its lock queue. A source address with more than 30 failures in a minute gets 429 and nothing more is written; a valid key is never blocked. The same for admin logins |
 | Information leak through `/health` | Unauthenticated callers outside `PRIMERO_HEALTH_DETAIL_NETWORKS` get only `{status}`; the detail needs a client key. Readiness includes a fresh worker heartbeat; `?probe=live` (database only) is for the container healthcheck |
 | Server-side request forgery through the callback URL | https only in production, every resolved address must be global unless allow-listed, the connection goes to the checked address (no rebinding), no redirects, no proxies, short timeouts, a response-size cap (§6.4) |
-| Dependency vulnerabilities | Pinned `requirements/primero.txt`; `pip-audit` in CI |
+| Dependency vulnerabilities | Runtime dependencies pinned in `requirements/base.txt` |
 
 ### 13.2 Cryptography
 

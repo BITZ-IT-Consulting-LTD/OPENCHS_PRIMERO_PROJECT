@@ -1,9 +1,9 @@
 """Fetch only the configured source's category tree. Locations use the same OPENCHS tree API."""
 
 import json
-import os
 import re
 from collections import deque
+from dataclasses import fields
 from urllib.parse import urlsplit
 
 import requests
@@ -13,10 +13,17 @@ from django.db.models import Q
 
 from primero.alerts import raise_alert, resolve_alert
 from primero.callbacks.transport import UnsafeTarget
+from primero.connectors import errors
+from primero.connectors.auth import (
+    REFERENCE_MODES,
+    OutboundAuth,
+    OutboundAuthConfig,
+    bearer_headers,
+    missing_env,
+    token_response,
+)
 from primero.connectors.endpoint_policy import (
-    ENV_NAME,
     configure_session,
-    validate_credential_bindings,
     validate_origin,
 )
 from primero.mapping import activation
@@ -27,43 +34,51 @@ from primero.models import GatewayState, ReferenceConnection, Route
 from .reference_sets import LIMIT, MAX_ROWS, ReferenceError, save_version, validate_rows
 
 
-def reference_settings(base, root, secret_env, minutes):
-    if not (re.fullmatch(r"[0-9]{1,32}", root) and ENV_NAME.fullmatch(secret_env) and 60 <= minutes <= 10080):
-        raise ReferenceError(
-            "Provide a numeric root, an environment variable name and an interval of 60 to 10080 minutes."
-        )
+def reference_auth(base, data, *, resolve=False):
+    if not isinstance(data, dict) or data.keys() - {item.name for item in fields(OutboundAuthConfig)}:
+        raise ReferenceError("Unsupported reference authentication field.")
     try:
-        base = validate_origin(base, resolve=True)
-        validate_credential_bindings(base, secret_env)
-        return base
-    except (UnsafeTarget, ValueError):
+        base = validate_origin(base, resolve=resolve)
+        config = OutboundAuthConfig(**{"auth_mode": "bearer", **data})
+        config.validate_auth(base, REFERENCE_MODES, resolve=resolve)
+    except (UnsafeTarget, ValueError, TypeError):
         raise ReferenceError(
             "Configure an allowed HTTPS endpoint and bind its read-only credential to that host."
         ) from None
+    return base, config
+
+
+def reference_settings(base, root, secret_env, minutes):
+    validate_schedule(root, minutes)
+    return reference_auth(base, {"secret_env": secret_env}, resolve=True)[0]
+
+
+def validate_schedule(root, minutes):
+    if not (
+        isinstance(root, str) and re.fullmatch(r"[0-9]{1,32}", root) and type(minutes) is int and 60 <= minutes <= 10080
+    ):
+        raise ReferenceError("Provide a numeric root and an interval of 60 to 10080 minutes.")
+
+
+def configured_reference(connection):
+    return reference_auth(connection.base_url, {"secret_env": connection.secret_env, **connection.auth_config})
 
 
 def fetch_tree(source_id, root, *, configured=None):
-    base, token = _connection(source_id, configured)
     if not re.fullmatch(r"[0-9]{1,32}", root):
         raise ReferenceError("Invalid reference root.")
-    return _read_tree(base, root, token, pinned=configured is not None)
-
-
-def _connection(source_id, configured):
     if configured is not None:
-        if configured.source_id != source_id or not configured.enabled or not ENV_NAME.fullmatch(configured.secret_env):
+        if configured.source_id != source_id or not configured.enabled:
             raise ReferenceError("Choose the source's reference connection.")
-        try:
-            base = validate_origin(configured.base_url)
-            validate_credential_bindings(base, configured.secret_env)
-        except (UnsafeTarget, ValueError):
-            raise ReferenceError(
-                "Configure an allowed HTTPS endpoint and bind its read-only credential to that host."
-            ) from None
-        token = os.environ.get(configured.secret_env)
-        if not token:
+        base, config = configured_reference(configured)
+        if missing_env(config.auth_env_names()):
             raise ReferenceError("Set the read-only reference credential.")
-        return base, token
+        return _read_tree(base, root, config=config)
+    base, token = _legacy_connection(source_id)
+    return _read_tree(base, root, token=token)
+
+
+def _legacy_connection(source_id):
     connection = settings.OPENCHS_REFERENCE
     base = connection["base_url"].rstrip("/")
     url = urlsplit(base)
@@ -81,7 +96,7 @@ def _connection(source_id, configured):
     return base, connection["token"]
 
 
-def _read_tree(base, root, token, *, pinned):
+def _read_tree(base, root, *, token=None, config=None, root_only=False):
     pending = deque([root])
     seen = {root}
     rows = []
@@ -89,23 +104,18 @@ def _read_tree(base, root, token, *, pinned):
     try:
         with requests.Session() as session:
             session.trust_env = False
-            if pinned:
+            auth = None
+            if config is not None:
                 configure_session(session)
-            session.headers["Authorization"] = "Bearer " + token
+                auth = OutboundAuth(
+                    config, lambda url, **kwargs: token_response(session, url, timeout=(5, 15), verify=True, **kwargs)
+                )
+            else:
+                session.headers.update(bearer_headers(token))
             while pending:
                 parent = pending.popleft()
-                with session.get(
-                    f"{base}/categories/{parent}", allow_redirects=False, timeout=(5, 15), stream=True
-                ) as r:
-                    if r.status_code != 200:
-                        raise ReferenceError(f"Reference service returned HTTP {r.status_code}.")
-                    blob = bytearray()
-                    for chunk in r.iter_content(16384):
-                        total_bytes += len(chunk)
-                        if total_bytes > LIMIT * 10 or len(blob) + len(chunk) > LIMIT:
-                            raise ReferenceError("Reference response is too large.")
-                        blob.extend(chunk)
-                data = json.loads(blob)
+                chunk_buffer, total_bytes = _read_category(session, f"{base}/categories/{parent}", auth, total_bytes)
+                data = json.loads(chunk_buffer)
                 children = data.get("subcategories") if isinstance(data, dict) else None
                 if not isinstance(children, list):
                     raise ReferenceError("Invalid reference response.")
@@ -131,10 +141,44 @@ def _read_tree(base, root, token, *, pinned):
                         raise ReferenceError("Invalid, duplicate or excessive reference rows.")
                     rows.append(dict(code=code, label=child[5], parent_code=parent))
                     seen.add(code)
-                    pending.append(code)
-    except (requests.RequestException, UnsafeTarget, UnicodeError, json.JSONDecodeError, RecursionError):
+                    if not root_only:
+                        pending.append(code)
+    except ReferenceError:
+        raise
+    except (requests.RequestException, errors.ConnectorError, UnsafeTarget, ValueError, RecursionError):
         raise ReferenceError("Could not read the reference tree.") from None
     return validate_rows(rows)
+
+
+def _read_category(session, url, auth, total_bytes):
+    retried = False
+    while True:
+        headers, basic = auth.request() if auth else ({}, None)
+        with session.get(
+            url,
+            allow_redirects=False,
+            timeout=(5, 15),
+            stream=True,
+            **({"headers": headers, "auth": basic} if auth else {}),
+        ) as response:
+            if response.status_code == 401 and auth and auth.refresh_after_401(retried):
+                retried = True
+                continue
+            if response.status_code != 200:
+                raise ReferenceError(f"Reference service returned HTTP {response.status_code}.")
+            blob = bytearray()
+            for chunk in response.iter_content(16384):
+                total_bytes += len(chunk)
+                if total_bytes > LIMIT * 10 or len(blob) + len(chunk) > LIMIT:
+                    raise ReferenceError("Reference response is too large.")
+                blob.extend(chunk)
+            return blob, total_bytes
+
+
+def test_reference_connection(connection):
+    base, config = configured_reference(connection)
+    validate_schedule(connection.root, connection.refresh_minutes)
+    _read_tree(base, connection.root, config=config, root_only=True)
 
 
 def refresh(connection):
@@ -152,6 +196,7 @@ def refresh(connection):
                 base_url=connection.base_url,
                 root=connection.root,
                 secret_env=connection.secret_env,
+                auth_config=connection.auth_config,
                 name=connection.name,
             )
             .first()

@@ -77,6 +77,9 @@ class Command(BaseCommand):
             )
         with transaction.atomic():
             if action == "configure":
+                current = connections.select_for_update().first()
+                if current and current.auth_config:
+                    raise CommandError("Use a connection proposal to change an approved reference connection.")
                 connection, _ = connections.update_or_create(
                     defaults={
                         "base_url": base,

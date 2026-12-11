@@ -194,6 +194,8 @@ PRIMERO = {
     "IDP_CLIENT_ID": env("PRIMERO_IDP_CLIENT_ID", ""),
     "IDP_CLIENT_SECRET": env("PRIMERO_IDP_CLIENT_SECRET", ""),
     "IDP_SCOPE": env("PRIMERO_IDP_SCOPE", ""),
+    "CLIENT_CERT_ENV": env("PRIMERO_CLIENT_CERT_ENV", ""),
+    "CLIENT_KEY_ENV": env("PRIMERO_CLIENT_KEY_ENV", ""),
     # Lease safety, retry and poison guard (sections 10 and 11).
     "LEASE_GRACE_SECONDS": int(env("PRIMERO_LEASE_GRACE_SECONDS", "60")),
     "POISON_MAX_EXPIRIES": int(env("PRIMERO_POISON_MAX_EXPIRIES", "3")),

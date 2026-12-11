@@ -3,7 +3,6 @@
 import json
 import os
 import re
-import time
 import uuid
 from dataclasses import dataclass, field
 
@@ -12,9 +11,17 @@ import requests
 from primero.callbacks.transport import UnsafeTarget
 from primero.enums import LinkageState, NeedsActionCode, OperationType, Step
 from primero.identifiers import uuid_namespace
-from primero.notify import sign
 
 from . import errors
+from .auth import (
+    REST_MODES,
+    OutboundAuth,
+    OutboundAuthConfig,
+    certificate_names,
+    certificate_pair,
+    header_allowed,
+    missing_env,
+)
 from .base import NeedsAction, Progress
 from .endpoint_policy import (
     checked_path,
@@ -28,31 +35,17 @@ from .rest_schema import RestSchema, validate_contract
 MAX_RESPONSE = 262_144
 STEP = Step.SEND
 DOTTED_FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\Z")
-HEADER = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}\Z")
-RESERVED_HEADERS = {
-    "authorization",
-    "connection",
-    "content-length",
-    "content-type",
-    "cookie",
-    "host",
-    "proxy-authorization",
-    "transfer-encoding",
-    "x-gateway-signature",
-}
 
 
 @dataclass(frozen=True)
-class RestConfig:
+class RestConfig(OutboundAuthConfig):
     base_url: str
     create_path: str
     update_path: str = ""
     reconcile_path: str = ""
     health_path: str = ""
-    auth_mode: str = "none"
-    secret_env: str = ""
-    username_env: str = ""
-    token_url: str = ""
+    client_cert_env: str = ""
+    client_key_env: str = ""
     create_method: str = "POST"
     update_method: str = "PATCH"
     id_field: str = "id"
@@ -72,8 +65,6 @@ class RestConfig:
             validate_contract(self.request_schema)
             if "update" in self.request_schema and not self.update_path:
                 raise ValueError("Configure the update path before attaching an update schema.")
-        if self.token_url and self.auth_mode != "oauth":
-            raise ValueError("Token URL is only used by OAuth.")
         for path in (self.create_path, self.update_path, self.reconcile_path, self.health_path):
             if path:
                 checked_path(path)
@@ -87,25 +78,16 @@ class RestConfig:
             raise ValueError("Health path must be independent of a record.")
         if self.create_method not in ("POST", "PUT") or self.update_method not in ("POST", "PUT", "PATCH"):
             raise ValueError("Invalid REST write method.")
-        if self.auth_mode not in ("none", "bearer", "basic", "oauth", "hmac"):
-            raise ValueError("Invalid REST authentication mode.")
-        if self.auth_mode == "oauth":
-            validate_origin(self.token_url, resolve=resolve)
-            validate_credential_bindings(self.token_url, self.username_env, self.secret_env)
-        elif self.auth_mode == "basic":
-            validate_credential_bindings(self.base_url, self.username_env, self.secret_env)
-        elif self.auth_mode != "none":
-            validate_credential_bindings(self.base_url, self.secret_env)
-        if (self.auth_mode == "none" and self.secret_env) or (
-            self.auth_mode not in ("basic", "oauth") and self.username_env
-        ):
-            raise ValueError("Remove credential fields unused by this authentication mode.")
+        if not header_allowed(self.idempotency_header, {"x-gateway-signature"}):
+            raise ValueError("Invalid idempotency header.")
+        self.validate_auth(self.base_url, REST_MODES, resolve=resolve, idempotency_header=self.idempotency_header)
+        if names := certificate_names(self.client_cert_env, self.client_key_env):
+            validate_credential_bindings(self.base_url, *names)
+            certificate_pair(*names, allow_missing=True)
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", self.id_field) or not DOTTED_FIELD.fullmatch(
             self.response_id_path
         ):
             raise ValueError("Invalid remote ID field.")
-        if not HEADER.fullmatch(self.idempotency_header) or self.idempotency_header.lower() in RESERVED_HEADERS:
-            raise ValueError("Invalid idempotency header.")
         if not (0 < self.connect_timeout <= 30 and 0 < self.read_timeout <= 120):
             raise ValueError("Destination timeouts exceed the supported range.")
         if self.ca_bundle and (not isinstance(self.ca_bundle, str) or not os.path.isabs(self.ca_bundle)):
@@ -115,13 +97,11 @@ class RestConfig:
         if not all(type(c) is int and 400 <= c < 500 and c not in {401, 403, 429} for c in self.conflict_codes):
             raise ValueError("Conflict codes must be distinct HTTP client errors.")
 
+    def credential_names(self):
+        return self.auth_env_names() + certificate_names(self.client_cert_env, self.client_key_env)
+
     def missing_secrets(self):
-        names = []
-        if self.auth_mode != "none" and not os.environ.get(self.secret_env):
-            names.append(self.secret_env)
-        if self.auth_mode in ("basic", "oauth") and not os.environ.get(self.username_env):
-            names.append(self.username_env)
-        return names
+        return missing_env(self.credential_names())
 
 
 class RestConnector:
@@ -132,7 +112,7 @@ class RestConnector:
         self.config = config
         self.route_key = route_key
         self.session = configure_session(session if session is not None else requests.Session())
-        self._token = None
+        self._credentials = OutboundAuth(config, self._token_request)
 
     def steps(self, operation_type):
         if operation_type == OperationType.CREATE_REFERRAL:
@@ -243,40 +223,8 @@ class RestConnector:
     def health(self):
         self._request("GET", self.config.health_path or "/")
 
-    def _auth(self, body):
-        cfg = self.config
-        secret = os.environ.get(cfg.secret_env, "")
-        if cfg.missing_secrets():
-            raise errors.AuthError("destination_secret_missing")
-        if cfg.auth_mode == "bearer":
-            return {"Authorization": "Bearer " + secret}, None
-        if cfg.auth_mode == "basic":
-            return {}, (os.environ[cfg.username_env], secret)
-        if cfg.auth_mode == "hmac":
-            return {"X-Gateway-Signature": sign(secret, int(time.time()), body or b"")}, None
-        if cfg.auth_mode == "oauth":
-            if self._token is None or self._token[1] <= time.monotonic():
-                token = self._exchange_token()
-                self._token = token
-            return {"Authorization": "Bearer " + self._token[0]}, None
-        return {}, None
-
-    def _exchange_token(self):
-        cfg = self.config
-        url = validate_origin(cfg.token_url)
-        headers = {"Accept": "application/json"}
-        auth = (os.environ[cfg.username_env], os.environ[cfg.secret_env])
-        try:
-            response = self._send("POST", url, headers=headers, auth=auth, data={"grant_type": "client_credentials"})
-        except errors.PermanentError:
-            raise errors.AuthError("destination_token_refused") from None
-        token = response.get("access_token") if isinstance(response, dict) else None
-        if not isinstance(token, str) or not token or not token.isprintable():
-            raise errors.AuthError("invalid_destination_token")
-        lifetime = response.get("expires_in", 60)
-        if type(lifetime) is not int or lifetime <= 0:
-            lifetime = 60
-        return token, time.monotonic() + min(lifetime, 3600) - min(lifetime // 2, 30)
+    def _token_request(self, url, **kwargs):
+        return self._send("POST", url, **kwargs)
 
     def _request(self, method, path, *, body=None, idem=None, write=False):
         cfg = self.config
@@ -285,16 +233,26 @@ class RestConnector:
             checked_path(path, allow_remote_id=False)
         except (UnsafeTarget, ValueError):
             raise errors.PermanentError("destination_url_refused") from None
-        headers, auth = self._auth(body)
-        if idem:
-            headers[cfg.idempotency_header] = idem
-        if body is not None:
-            headers["Content-Type"] = "application/json"
-        headers["Accept"] = "application/json"
-        return self._send(method, base + path, headers=headers, auth=auth, data=body, write=write)
+        retried = False
+        while True:
+            headers, auth = self._credentials.request(body)
+            if idem:
+                headers[cfg.idempotency_header] = idem
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+            headers["Accept"] = "application/json"
+            try:
+                return self._send(
+                    method, base + path, headers=headers, auth=auth, data=body, write=write, destination=True
+                )
+            except errors.AuthError:
+                if not self._credentials.refresh_after_401(retried):
+                    raise
+                retried = True
 
-    def _send(self, method, url, *, headers, auth, data, write=False):
+    def _send(self, method, url, *, headers, auth, data, write=False, destination=False):
         cfg = self.config
+        cert = certificate_pair(cfg.client_cert_env, cfg.client_key_env) if destination else None
         try:
             with self.session.request(
                 method,
@@ -306,6 +264,7 @@ class RestConnector:
                 verify=cfg.ca_bundle or True,
                 allow_redirects=False,
                 stream=True,
+                **({"cert": cert} if cert else {}),
             ) as response:
                 self._check_status(response.status_code, response.headers.get("Retry-After"), write=write)
                 if response.status_code == 204:
@@ -327,7 +286,6 @@ class RestConnector:
             return
         error = errors.PermanentError
         if status == 401:
-            self._token = None
             error = errors.AuthError
         elif status == 403:
             error = errors.Forbidden

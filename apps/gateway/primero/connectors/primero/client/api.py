@@ -162,6 +162,10 @@ class PrimeroClient:
                 read_timeout=conf["READ_TIMEOUT"],
             )
         )
+        from primero.connectors.auth import certificate_pair
+
+        if cert := certificate_pair(conf.get("CLIENT_CERT_ENV", ""), conf.get("CLIENT_KEY_ENV", "")):
+            http.session.cert = cert
         return cls(http, build_authenticator(http, conf))
 
     # -- cases -------------------------------------------------------------------

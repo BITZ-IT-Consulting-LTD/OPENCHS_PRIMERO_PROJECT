@@ -5,7 +5,7 @@ problem is an Error, so Django stops. Values are never printed, only the setting
 """
 
 from django.conf import settings
-from django.core.checks import Error, register
+from django.core.checks import Error, Tags, register
 
 
 @register(deploy=False)
@@ -86,3 +86,76 @@ def production_configuration(app_configs, **kwargs):
         problems.append("PRIMERO_MAPPING_AUTO_ACTIVATE is on (production mappings are activated by a person)")
 
     return [Error(f"Unsafe production configuration: {text}.", id="primero.E001") for text in problems]
+
+
+@register(Tags.database)
+def outbound_connection_configuration(app_configs, databases=None, **kwargs):
+    """Check approved enabled connections without DNS, external requests or credential values."""
+    from django.core.exceptions import ValidationError
+    from django.db import connections
+    from django.db.migrations.recorder import MigrationRecorder
+
+    from primero.connectors.auth import missing_env
+    from primero.destinations import LEGACY_DESTINATION
+    from primero.models import Destination, ReferenceConnection
+    from primero.services.connection_config import configured_destination
+    from primero.services.openchs_reference import configured_reference
+    from primero.services.reference_sets import ReferenceError
+
+    problems = []
+    for alias in databases or ():
+        # Startup can run on a blank database or while a rolling migration is underway.
+        migrated = MigrationRecorder(connections[alias]).applied_migrations()
+        if ("primero", "0014_destination_connection_approval") in migrated:
+            destinations = (
+                Destination.objects.using(alias)
+                .filter(enabled=True, environment=settings.PRIMERO["ENVIRONMENT"])
+                .exclude(pk=LEGACY_DESTINATION)
+            )
+            for destination in destinations:
+                try:
+                    missing = configured_destination(destination).missing_secrets()
+                except ValidationError:
+                    problems.append(Error("An enabled destination has invalid outbound settings.", id="primero.E013"))
+                else:
+                    if missing:
+                        problems.append(
+                            Error(
+                                f"Destination credential variable is not set: {', '.join(missing)}.", id="primero.E013"
+                            )
+                        )
+        if ("primero", "0019_reference_auth_modes") in migrated:
+            for reference in ReferenceConnection.objects.using(alias).filter(
+                enabled=True, source__is_active=True, source__revoked_at__isnull=True
+            ):
+                try:
+                    _, config = configured_reference(reference)
+                    missing = missing_env(config.auth_env_names())
+                except ReferenceError:
+                    problems.append(
+                        Error("An enabled reference connection has invalid outbound settings.", id="primero.E013")
+                    )
+                else:
+                    if missing:
+                        problems.append(
+                            Error(f"Reference credential variable is not set: {', '.join(missing)}.", id="primero.E013")
+                        )
+    return problems
+
+
+@register(deploy=False)
+def legacy_client_tls(app_configs, **kwargs):
+    from primero.connectors.auth import certificate_pair
+    from primero.connectors.errors import AuthError
+
+    cfg = settings.PRIMERO
+    try:
+        certificate_pair(cfg.get("CLIENT_CERT_ENV", ""), cfg.get("CLIENT_KEY_ENV", ""))
+    except (AuthError, ValueError, OSError):
+        return [
+            Error(
+                "Primero client TLS environment variables must point to two existing absolute local files.",
+                id="primero.E014",
+            )
+        ]
+    return []
