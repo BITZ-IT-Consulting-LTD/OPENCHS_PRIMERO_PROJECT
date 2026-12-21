@@ -135,6 +135,21 @@ def test_invalid_mapping_claims_nothing(worker, queued, monkeypatch, caplog):
     assert WorkerHeartbeat.objects.filter(worker_id=worker.worker_id).exists()  # still alive for the health check
 
 
+def test_no_active_legacy_mapping_idles_quietly(worker, queued, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="primero.worker")
+
+    def nothing_active():
+        raise MappingConfigError(["no mapping is active: validate and activate one with primero_mapping activate"])
+
+    monkeypatch.setattr(loop, "get_mapping", nothing_active)
+    assert worker.tick() == 0
+    assert worker.tick() == 0
+    queued.refresh_from_db()
+    assert queued.status == "queued" and queued.attempt_count == 0
+    assert "mapping file invalid" not in caplog.text
+    assert caplog.text.count("legacy destination stays idle") == 1
+
+
 def test_unreadable_mapping_file_claims_nothing(worker, queued, monkeypatch):
     def missing():
         raise FileNotFoundError("mapping")

@@ -38,6 +38,12 @@ from .queue import claim, sweep_expired_leases
 log = logging.getLogger("primero.worker")
 
 
+def _nothing_active(exc) -> bool:
+    return isinstance(exc, MappingConfigError) and any(
+        problem.startswith("no mapping is active") for problem in exc.problems
+    )
+
+
 class Worker:
     def __init__(self, poll_seconds=None, client: PrimeroClient | None = None, *, connector: Connector | None = None):
         self.worker_id = f"{socket.gethostname()}-{uuid.uuid4().hex[:8]}"
@@ -46,6 +52,7 @@ class Worker:
         self.started_at = timezone.now()
         self._stop = False
         self._drift_blocked = False
+        self._legacy_idle = False
         self._configured_connectors = {}
 
     def stop(self, *_):
@@ -69,9 +76,17 @@ class Worker:
         sweep_expired_leases()
         try:
             cfg = get_mapping()
-        except (MappingConfigError, OSError):
-            log.error("legacy mapping file invalid: pausing the legacy destination (see primero_check)")
+        except (MappingConfigError, OSError) as exc:
             cfg = None
+            if _nothing_active(exc):
+                # A gateway set up through routes may never use the legacy destination: say so once.
+                if not self._legacy_idle:
+                    log.info("no legacy mapping is active: the legacy destination stays idle")
+                self._legacy_idle = True
+            else:
+                log.error("legacy mapping file invalid: pausing the legacy destination (see primero_check)")
+        else:
+            self._legacy_idle = False
         if cfg is not None:
             drift.run_if_due(self.connector, cfg, self.worker_id)
         alert_eval.run_if_due()
