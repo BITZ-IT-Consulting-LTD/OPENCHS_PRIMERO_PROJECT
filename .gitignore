@@ -63,3 +63,10 @@ primero/
 
 # Local Word conversion experiments
 01_inception/_word_tests/
+
+# Signed approval pages (signatures) - never commit; folder name has a trailing space
+01_inception/sign-off /
+01_inception/sign-off/
+
+# Raw meeting transcripts - never commit
+03_meetings/Session 5 /*Transcript*.txt
