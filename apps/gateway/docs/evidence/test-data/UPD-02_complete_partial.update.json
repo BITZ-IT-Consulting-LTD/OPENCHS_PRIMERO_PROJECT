@@ -1,0 +1,17 @@
+{
+  "update": {
+    "type": "complete_partial",
+    "reason": null,
+    "initiated_by": "agent.test01"
+  },
+  "case": {
+    "cat_id_1": "362263",
+    "clients": [
+      {
+        "contact_fullname": "Test Child Example",
+        "contact_age": "12",
+        "contact_location_id_2": "LS-CC-07"
+      }
+    ]
+  }
+}

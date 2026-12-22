@@ -1,0 +1,10 @@
+{
+  "update": {
+    "type": "correction",
+    "reason": null,
+    "initiated_by": "agent.test01"
+  },
+  "case": {
+    "narrative": "Synthetic corrected information for testing only."
+  }
+}

@@ -1,0 +1,43 @@
+# Lesotho CPIMS+ test system results (evidence level 3), one entry per scenario in scenarios.yaml.
+#
+# Filled in by the person who runs each scenario on the Lesotho test system with
+# scripts/replay_scenario.py (docs/evidence/README.md). Record what happened, not what was expected.
+# Synthetic data only. Never record a password, token, system address or real case detail here:
+# the CPIMS+ display ID of a synthetic test case is enough to find it.
+#
+# status:  passed | failed | not_run | simulated_only
+#   not_run         the scenario can run on Lesotho but has not been run yet; give the reason and a date
+#   simulated_only  the scenario needs a fault that cannot be injected on a shared system
+#                   (Primero committing then losing its reply, two gateway workers racing, a bad
+#                   certificate); the mock result is the evidence and the reason says so
+# Per run: date (YYYY-MM-DD), code_version (git commit), tester, cpims_display_id (synthetic case),
+# actual (what was observed), evidence (screenshot or log file name in docs/evidence/lesotho/).
+
+environment:
+  system: Lesotho CPIMS+ demo (sandbox) instance
+  primero_version: "2.16.0.2"          # read from GET /api/v2/primero on 2026-12-01 (discovery)
+  account: none yet                    # a dedicated, least-privilege integration account is still awaited (#22, #37)
+  mapping_version: null                # the activated Lesotho mapping version used for the run
+
+defaults:
+  status: not_run
+  reason: >-
+    Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal
+    caseworker login, which is not suitable evidence for the integration account.
+
+results:
+  FAIL-03:
+    status: simulated_only
+    reason: A timeout before Primero saves cannot be forced on the shared test system; mock evidence only.
+  FAIL-04:
+    status: simulated_only
+    reason: A reply lost after Primero saves needs fault injection between gateway and Primero (proxy); mock evidence only.
+  DUP-02:
+    status: simulated_only
+    reason: Two workers racing for one item is a gateway-internal property; it does not depend on Primero.
+  SEC-03:
+    status: simulated_only
+    reason: >-
+      The Lesotho system presents a valid public certificate. The refusal of an untrusted certificate and
+      of TLS older than 1.2 is shown against a local test server; the TLS version used on Lesotho is
+      recorded with the first authenticated call (#22).
