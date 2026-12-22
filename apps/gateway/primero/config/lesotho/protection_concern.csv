@@ -1,31 +1,57 @@
-openchs_code,openchs_label,primero_id,expected_label,approved
-362432,Abuse > Child Exploitation,,,no
-362420,Abuse > Child Neglect,,,no
-362227,Abuse > Economic Violence,,,no
-362235,Abuse > Emotional & Psychological Abuse,,,no
-362242,Abuse > Harmful Tranditional Practices,,,no
-362413,Abuse > Murder,,,no
-362247,Abuse > Online Sexual Abuse & Violence,,,no
-362260,Abuse > Others,,,no
-362263,Abuse > Physical Violence,,,no
-362271,Abuse > Sexual Violence,,,no
-362365,Counseling > Addiction,,,no
-362569,Counseling > Bestiality,,,no
-362455,Counseling > Boy/Girl Relationship,,,no
-362440,Counseling > Career Guidance,,,no
-362428,Counseling > Child Custody,,,no
-362447,Counseling > Child In Conflict with the Law,,,no
-362448,Counseling > Child to Child Sex,,,no
-362559,Counseling > Denial of conjugal rights,,,no
-362375,Counseling > Differently Abled Persons,,,no
-362380,Counseling > Discrimination,,,no
-362315,Information Inquiry > Appreciation,,,no
-362314,Information Inquiry > Birth Registration,,,no
-362312,Information Inquiry > Case Update,,,no
-362310,Information Inquiry > Employment/Job,,,no
-362309,Information Inquiry > Financial Aid,,,no
-362316,Information Inquiry > In Need of School Fees,,,no
-362308,Information Inquiry > Information on Helpline Services,,,no
-362307,Information Inquiry > Inquiry on Other Services,,,no
-362313,Information Inquiry > Medical Aid,,,no
-362306,Information Inquiry > Pre-trial Briefing,,,no
+openchs_code,openchs_label,primero_id,expected_label,approved,note
+362432,Abuse > Child Exploitation,,,no,
+362420,Abuse > Child Neglect,rape,In need of care or protection (neglect / abandonment / orphanhood),no,tested on demo
+362227,Abuse > Economic Violence,,,no,
+362235,Abuse > Emotional & Psychological Abuse,,,no,
+362242,Abuse > Harmful Tranditional Practices,,,no,
+362413,Abuse > Murder,,,no,
+362247,Abuse > Online Sexual Abuse & Violence,,,no,
+362260,Abuse > Others,,,no,
+362263,Abuse > Physical Violence,physical_abuse_violence,Abuse (physical / emotional),no,tested on demo
+362271,Abuse > Sexual Violence,sexual_abuse_violence,"Sexual abuse, exploitation and violence",no,tested on demo
+362365,Counseling > Addiction,,,no,
+362569,Counseling > Bestiality,,,no,
+362455,Counseling > Boy/Girl Relationship,,,no,
+362440,Counseling > Career Guidance,,,no,
+362428,Counseling > Child Custody,,,no,
+362447,Counseling > Child In Conflict with the Law,,,no,
+362448,Counseling > Child to Child Sex,,,no,
+362559,Counseling > Denial of conjugal rights,,,no,
+362375,Counseling > Differently Abled Persons,,,no,
+362380,Counseling > Discrimination,,,no,
+362315,Information Inquiry > Appreciation,,,no,
+362314,Information Inquiry > Birth Registration,,,no,
+362312,Information Inquiry > Case Update,,,no,
+362310,Information Inquiry > Employment/Job,,,no,
+362309,Information Inquiry > Financial Aid,,,no,
+362316,Information Inquiry > In Need of School Fees,,,no,
+362308,Information Inquiry > Information on Helpline Services,,,no,
+362307,Information Inquiry > Inquiry on Other Services,,,no,
+362313,Information Inquiry > Medical Aid,,,no,
+362306,Information Inquiry > Pre-trial Briefing,,,no,
+363101,Abuse,physical_abuse_violence,Abuse (physical / emotional),no,tested on demo
+363102,Abuse > Child Sacrifice,physical_abuse_violence,Abuse (physical / emotional),no,tested on demo
+363103,Abuse > Child Neglect,rape,In need of care or protection (neglect / abandonment / orphanhood),no,tested on demo
+363104,Child Neglect > Denial of Education,rape,In need of care or protection (neglect / abandonment / orphanhood),no,tested on demo
+363105,Abuse > Child Trafficking,hazardous_work,Child trafficking/forced labour/hazardous work,no,tested on demo
+363106,Abuse > Concealment of birth,physical_abuse_violence,Abuse (physical / emotional),no,tested on demo
+363109,Abuse > Internal Trafficking,hazardous_work,Child trafficking/forced labour/hazardous work,no,tested on demo
+363110,Abuse > Murder,physical_abuse_violence,Abuse (physical / emotional),no,tested on demo
+363111,Murder > Attempted Murder,physical_abuse_violence,Abuse (physical / emotional),no,tested on demo
+363112,Abuse > Mysterious Death,physical_abuse_violence,Abuse (physical / emotional),no,tested on demo
+363113,Abuse > Physical Abuse,physical_abuse_violence,Abuse (physical / emotional),no,tested on demo
+363114,Physical Abuse > Attempted murder,physical_abuse_violence,Abuse (physical / emotional),no,tested on demo
+363115,Physical Abuse > Corporal Punishment,physical_abuse_violence,Abuse (physical / emotional),no,tested on demo
+363116,Physical Abuse > Murder,physical_abuse_violence,Abuse (physical / emotional),no,tested on demo
+363117,Abuse > Poisoning,physical_abuse_violence,Abuse (physical / emotional),no,tested on demo
+363118,Abuse > Sexual Violence,sexual_abuse_violence,"Sexual abuse, exploitation and violence",no,tested on demo
+363119,Sexual Violence > Defilement,sexual_abuse_violence,"Sexual abuse, exploitation and violence",no,tested on demo
+363120,Sexual Violence > Early/Forced Marriage,serious_medical_condition,Child exploitation (child labour / early child marriage / sexual exploitation),no,tested on demo
+363121,Sexual Violence > Exposure to Pornographic Materials,sexual_abuse_violence,"Sexual abuse, exploitation and violence",no,tested on demo
+363122,Sexual Violence > FGM,sexual_abuse_violence,"Sexual abuse, exploitation and violence",no,tested on demo
+363123,Sexual Violence > General,sexual_abuse_violence,"Sexual abuse, exploitation and violence",no,tested on demo
+363124,Sexual Violence > Sodomy,sexual_abuse_violence,"Sexual abuse, exploitation and violence",no,tested on demo
+363125,Sexual Violence > Teenage Pregnancy,difficulty_communicating,Teenage pregnancy / young mothers,no,tested on demo
+363127,Counselling > Addiction,functional_difficulty_hearing,Behavioural problems (alcohol / drug abuse / other,no,tested on demo
+363176,Information Inquiry > Birth Registration,lack_of_documentation_birth_registration,Lack of documentation / birth registration,no,tested on demo
+*,Any other category (fallback),other,Other,no,tested on demo; fallback is a Ministry decision

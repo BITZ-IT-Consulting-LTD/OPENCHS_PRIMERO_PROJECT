@@ -1,0 +1,18 @@
+openchs_code,openchs_label,primero_id,expected_label,approved,note
+363190,Berea,LSD,Lesotho:Berea,no,tested on demo
+363194,Butha-Buthe,LSB,Lesotho:Butha-Buthe,no,tested on demo
+363195,Leribe,LSC,Lesotho:Leribe,no,tested on demo
+363200,Mafeteng,LSE,Lesotho:Mafeteng,no,tested on demo
+363204,Maseru,LSA,Lesotho:Maseru,no,tested on demo
+363205,Mohale's Hoek,LSF,Lesotho:Mohale's Hoek,no,tested on demo
+363206,Mokhotlong,LSJ,Lesotho:Mokhotlong,no,tested on demo
+363208,Qacha's Nek,LSH,Lesotho:Qacha's Nek,no,tested on demo
+363209,Quthing,LSG,Lesotho:Quthing,no,tested on demo
+363210,Thaba-Tseka,LSK,Lesotho:Thaba-Tseka,no,tested on demo
+363191,Berea > Kanana,LSD08,Lesotho:Berea:Kanana,no,check: helpline shows Kanana > Kanana > Kanana under Berea (#69)
+363196,Leribe > Bolahla,LSC02,Lesotho:Leribe:Bolahla,no,tested on demo
+363197,Leribe > Hleoheng,LSC09,Lesotho:Leribe:Hleoheng,no,tested on demo
+363198,Leribe > Litjotjela,LSC08,Lesotho:Leribe:Litjotjela,no,tested on demo
+363199,Leribe > Matsoku,LSC01,Lesotho:Leribe:Matsoku,no,tested on demo
+363207,Ngoajane (top level in the helpline),LSB01,Lesotho:Butha-Buthe:Ngoajane,no,helpline lists it at the top level; it is a Butha-Buthe council (#69)
+363211,Tsela-le-Moleka (top level in the helpline),LSB04,Lesotho:Butha-Buthe:Tsa-le-Moleka,no,helpline lists it at the top level; it is a Butha-Buthe council (#69)
