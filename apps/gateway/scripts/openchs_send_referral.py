@@ -19,9 +19,9 @@ Environment:
   GATEWAY_KEY       client key from `manage.py primero_client_key create <name>`
 
 Examples:
-  scripts/openchs_send_referral.py 31467 --service child_protection_service --dry-run
-  scripts/openchs_send_referral.py 31467 --service child_protection_service --consent given
-  scripts/openchs_send_referral.py 31467 31468 --ids-file ids.txt --service child_protection_service --check
+  scripts/openchs_send_referral.py <case-id> --service child_protection_service --dry-run
+  scripts/openchs_send_referral.py <case-id> --service child_protection_service --consent given
+  scripts/openchs_send_referral.py <case-id> <case-id> --ids-file ids.txt --service child_protection_service --check
   scripts/openchs_send_referral.py --services
 """
 

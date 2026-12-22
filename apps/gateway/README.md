@@ -4,6 +4,19 @@ The D3 outbound gateway (contract item 70). It receives authorised referral oper
 
 The design is in [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md). It is the reference for every issue in Epic D3 (#60).
 
+## Documentation
+
+| Document | For |
+|---|---|
+| [System design](docs/SYSTEM_DESIGN.md) and its [review record](docs/DESIGN_REVIEW.md) | How and why the gateway works; Primero's review |
+| [API guide](docs/API_GUIDE.md) | OPENCHS developers: every call with sample requests and responses |
+| [Field mapping](docs/FIELD_MAPPING.md) | Each OPENCHS field, its CPIMS+ field and its Ministry approval (generated from the mapping) |
+| [Setup, configuration and support](docs/SETUP_AND_SUPPORT.md) | Installing, configuring and running the gateway; alerts and what to do |
+| [Environments and versions](docs/ENVIRONMENTS.md) | Where the gateway runs and on what |
+| [Known gaps](docs/KNOWN_GAPS.md) | Re-referral, record deletion, key rotation, and what waits on others |
+| [Test evidence](docs/evidence/README.md) | Scenario test data, the generated test report and the Lesotho results |
+| [Security controls](docs/GATEWAY_SECURITY_REVIEW.md) | Admin, approval and outbound connection controls |
+
 ## Gateway integrations runbook
 
 See [Gateway integrations runbook](docs/GATEWAY_INTEGRATIONS_RUNBOOK.md) for onboarding sources and destinations, assigning admin roles, and verifying and rolling back routes in staging.
@@ -58,9 +71,9 @@ The inbound API lives under `/api/primero/v1/` (section 6 of the design): `GET /
 
 ```bash
 scripts/openchs_send_referral.py --services                                   # list service codes
-scripts/openchs_send_referral.py 31467 --service child_protection_service     # send one case
+scripts/openchs_send_referral.py <case-id> --service child_protection_service     # send one case
 # check many cases against the active mapping; nothing is sent to Primero
-scripts/openchs_send_referral.py 31467 31468 --ids-file ids.txt --service child_protection_service --check
+scripts/openchs_send_referral.py <case-id> <case-id> --ids-file ids.txt --service child_protection_service --check
 ```
 
 `--check` prints one line per case (`valid`, or `path:code` list) and ends with a MISMATCH SUMMARY grouped by path and code. For the code fields (`case.cat_id_1`, `case.clients[0].contact_sex_id`, `case.clients[0].contact_location_id_2`) it also lists the offending OPENCHS code values with counts, which is the list of mapping rows to add. It never prints names, narratives or phone numbers.
@@ -103,7 +116,7 @@ No code changes are needed: connecting is configuration plus an approved mapping
 
 ### Changing the mapping
 
-Code tables live in CSV worksheets under `primero/config/lesotho/` (`sex.csv`, `protection_concern.csv`), referenced from `lesotho.mapping.yaml`. Columns: `openchs_code,openchs_label,primero_id,expected_label,approved`. To fix or add a match:
+Code tables live in CSV worksheets under `primero/config/lesotho/` (`sex.csv`, `protection_concern.csv`, `location.csv`), referenced from `lesotho.mapping.yaml`. Columns: `openchs_code,openchs_label,primero_id,expected_label,approved`. To fix or add a match:
 
 1. Open the CSV (Excel is fine) and fill `primero_id` and `expected_label` (the label exactly as Primero shows it) on the row. Set `approved` to `yes` only when the Ministry has approved it. A blank `primero_id` means the code is known but unmapped, and referrals carrying it are held. Never guess a value.
    To list every OPENCHS code not yet in a table: `docker compose exec backend python manage.py primero_mapping worksheet protection_concern --out data/pc.csv --codes data/openchs-case-categories.json --level 2`, fill in the Primero column, then copy the file over the table's CSV.
