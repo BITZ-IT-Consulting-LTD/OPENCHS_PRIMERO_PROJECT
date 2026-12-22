@@ -254,6 +254,10 @@ class BearerAuth(Authenticator):
                 payload = _token_json(response) if response.status_code == 200 else {}
         except (requests.RequestException, ValueError):
             raise errors.ConnectFailed("idp_unreachable") from None
+        if response.status_code == 429 or response.status_code >= 500:
+            # The provider is overloaded or down, which says nothing about the credentials: retry
+            # with back-off like a network failure instead of pausing sending for the full period.
+            raise errors.ConnectFailed("idp_unreachable")
         token = payload.get("access_token") if isinstance(payload, dict) else None
         if not valid_token(token):
             raise self._refused("idp_token_refused", response.status_code)
@@ -264,7 +268,8 @@ class BearerAuth(Authenticator):
         if not 0 < lifetime < float("inf"):
             raise self._refused("idp_token_refused", response.status_code)
         self._token = token
-        self._current_margin = min(self._margin, lifetime / 2) if self._post else self._margin
+        # A token shorter than twice the margin is renewed at half its life, not on every request.
+        self._current_margin = min(self._margin, lifetime / 2)
         self._expires_at = self._clock() + lifetime
 
 

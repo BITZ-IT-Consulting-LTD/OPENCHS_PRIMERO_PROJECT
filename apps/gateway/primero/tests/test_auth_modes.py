@@ -223,7 +223,7 @@ def test_scope_is_sent_only_when_set(post):
     "response",
     [
         FakeResponse(401, {"error": "invalid_client"}),
-        FakeResponse(500, {"access_token": "ignored"}),  # only a 200 body is read
+        FakeResponse(403, {"access_token": "ignored"}),  # only a 200 body is read
         FakeResponse(200, {"error": "no token"}),
         FakeResponse(200, {"access_token": ""}),
         FakeResponse(200, ["not", "a", "dict"]),
@@ -241,6 +241,18 @@ def test_refused_token_request_is_an_auth_error_and_pauses(post, response):
         auth.headers()
     assert paused.value.reason == "auth_paused"
     assert len(fake.calls) == 1
+
+
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+def test_provider_outage_is_transient_and_does_not_pause(post, status):
+    """A 429 or 5xx from the identity provider is an outage, not refused credentials: no pause, tried again."""
+    fake = post(FakeResponse(status, {"error": "unavailable"}), token_ok("tok-2"))
+    auth = bearer()
+    with pytest.raises(errors.ConnectFailed) as exc:
+        auth.headers()
+    assert exc.value.reason == "idp_unreachable"
+    assert auth.headers() == {"Authorization": "Bearer tok-2"}
+    assert len(fake.calls) == 2
 
 
 def test_non_json_body_is_idp_unreachable(post):
@@ -311,6 +323,19 @@ def test_custom_renew_margin(post, clock):
     auth.headers()
     clock[0] += 99
     assert auth.headers() == {"Authorization": "Bearer tok-1"}
+    clock[0] += 1
+    assert auth.headers() == {"Authorization": "Bearer tok-2"}
+    assert len(fake.calls) == 2
+
+
+def test_a_short_lived_token_is_renewed_at_half_its_life_not_on_every_request(post, clock):
+    """A 60 s token with the default 60 s margin is reused for 30 s, then renewed once."""
+    fake = post(token_ok("tok-1", expires_in=60), token_ok("tok-2", expires_in=60))
+    auth = bearer()
+    auth.headers()
+    clock[0] += 29
+    assert auth.headers() == {"Authorization": "Bearer tok-1"}
+    assert len(fake.calls) == 1
     clock[0] += 1
     assert auth.headers() == {"Authorization": "Bearer tok-2"}
     assert len(fake.calls) == 2
