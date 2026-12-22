@@ -724,7 +724,7 @@ A replay with the same key and body returns the **same** body with HTTP 200.
 | `consent` | object | Optional; same shape as `referral.consent`. See below |
 | `case` | object | Only the fields being added or changed |
 
-**As implemented (#40):** the `case` object may only contain top-level keys that an approved case rule maps (not the reference field, and not rules that depend on the referral envelope or a `when` condition, such as the reporter phone). A key on `protected_targets` or `never_send` is refused with `protected_field`, any other key with `not_updatable`; an update that maps to nothing gets `{"path": "case", "code": "required"}`. A disabled type gets `update.type: disabled`. `correction` adds a "Correction" note row built from `update.reason`. `re_referral` is refused with `update.type: not_supported` until its executor exists, and `complete_partial` sends the supplied mapped fields without first checking that they were empty in Primero. The idempotency fingerprint includes the `referral_ref`. The 409 is checked after the idempotency replay.
+**As implemented (#40):** the `case` object may only contain top-level keys that an approved case rule maps (not the reference field, and not rules that depend on the referral envelope or a `when` condition, such as the reporter phone). A key on `protected_targets` or `never_send` is refused with `protected_field`, any other key with `not_updatable`; an update that maps to nothing gets `{"path": "case", "code": "required"}`. A disabled type gets `update.type: disabled`. `correction` adds a "Correction" note row built from `update.reason`. `re_referral` is refused with `update.type: not_supported` until its executor exists, and `complete_partial` reads the case first and writes only the targets that are still empty, so a value a Ministry user entered in the meantime is kept (audited as `kept_existing_values`). The idempotency fingerprint includes the `referral_ref`. The 409 is checked after the idempotency replay.
 
 **Consent on updates (§8.6):** if the body carries `consent` with `status` `withdrawn` or `declined`, the update is refused with 422 `validation_failed` and the field issue `{"path": "consent.status", "code": "consent_withdrawn"}`, unless `lawful_basis` is `vital_interests` and `supervisor_authorised_by` names a supervisor. Nothing is queued.
 
@@ -2409,7 +2409,7 @@ INSERT INTO primero_audit_event (...) VALUES (...);
 |---|---|
 | #30, #33, #34 (OPENCHS-facing contract) | `api/`, `services/submission.py`, `services/queries.py`, `callbacks/` |
 | #31, #32 (validation, ABR) | `mapping/engine.py`, `mapping/transforms.py` |
-| #36 (design and interface) | This document; `api/openapi.yaml` |
+| #36 (design and interface) | This document (section 6); `docs/API_GUIDE.md`; `docs/DESIGN_REVIEW.md` |
 | #37 (login, limited account) | `client/auth.py`, `client/http.py` |
 | #38 (minimum data, mapping) | `mapping/`, `config/lesotho.mapping.yaml` |
 | #39 (create referral, UUID) | `worker/executors.py: CreateReferralExecutor` |

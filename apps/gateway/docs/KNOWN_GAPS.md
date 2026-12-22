@@ -97,20 +97,47 @@ Their Lesotho entries say so.
 - **Validation reports in two rounds.** Structural problems (a missing narrative, a wrong type) are
   reported first. Mapping problems (`unmapped_value`, `config_missing_target`) are reported only once
   the structure is valid. A referral with both kinds needs two corrections (scenario REF-02).
-- **`complete_partial` does not check Primero first.** It sends the supplied mapped fields without
-  reading whether they are still empty in CPIMS+, so a value a caseworker entered in the meantime is
-  overwritten (design section 6.3).
 - **Unknown categories.** With a `*` fallback row approved, an unmapped category goes in as "Other",
   with the narrative note carrying the detail. Without it, the referral is held as `unmapped_value`.
   Whether a fallback is acceptable is a Ministry decision (#69).
 - **Some Needs Action codes are plain strings.** `reconcile_ambiguous`, `poison_operation` and
   `payload_unreadable` are stored outside the `NeedsActionCode` choices. They work and are shown, but
   adding them to the choices needs a migration (design section 10.3).
+- **Editing a CSV code table in the workbench.** The first edit of a CSV-backed table in the mapping
+  workbench turns it into inline rows and keeps only rows that have a CPIMS+ value. Known-but-unmapped
+  codes (a blank `primero_id`) then drop out of the draft and cannot be mapped there. Delivery is not
+  affected: those codes are held either way. Until the inline format can hold unmapped rows, edit the
+  Lesotho worksheets in `primero/config/lesotho/*.csv` and activate them with `primero_mapping`
+  (README, "Changing the mapping").
 - **Several destinations.** The circuit escalation alerts (`circuit_open:4h`, `:24h`) follow the
   default Primero destination. Extra generic destinations get their own `circuit_open` alert, but not
   the 4 h and 24 h escalations. This does not affect the single Lesotho destination.
 
-## 7. Defects found and fixed during the D3 evidence work
+## 7. Differences from the contract wording, for a decision
+
+- **Retry timing (#41).** D1 v2.9 lists retries at 1, 5, 30 and 120 minutes. The gateway uses those as
+  the upper bound of each wait, with "full jitter": each wait is random between 1 second and the
+  interval (design section 10.4). This stops a recovering Primero being hit by every waiting referral
+  at once. The budget is exactly four retries. During a full outage the circuit breaker pauses sending
+  without spending the budget. If fixed times are required, a configuration switch is a small change.
+- **Supporting-material indicator (#38, SCOPE-003).** The mapping files carry
+  `flags.supporting_material_indicator: false`, but no code reads it or checks the SCOPE-003
+  conditions: the indicator is never sent. It waits on the Ministry's decision on the five conditions
+  and the target field.
+- **Audit events (#43).** Each attempt's outcome is audited (`delivered`, `attempt_failed`,
+  `marked_unresolved`, `needs_action`), and the agent's initiation and confirmation are fields of the
+  submission event. There is no separate `attempt_started` event. Opening an operation in the admin is
+  audited (`admin_viewed`); opening the list pages is not.
+- **Dashboard (#44).** The status page has queue counts by status and open alerts, but no separate
+  count of referrals without a confirmed CPIMS+ case link. The undelivered count covers them.
+  Monitoring of the gateway host itself (the whole machine or database down) must come from the
+  hosting monitoring (an external check of `/health`), because a stopped gateway cannot alert about itself.
+- **Login (#37).** The contract names a JWT from `POST /api/v2/tokens`. Native Primero 2.16 issues a
+  session, not a token, so the gateway uses HTTP Basic, a session or an identity-provider token, chosen
+  by configuration (design section 1.5). Which one applies on Lesotho waits on Primero. Secrets are read
+  from the environment, which the host's secret store fills.
+
+## 8. Defects found and fixed during the D3 evidence work
 
 | Defect | Effect before the fix | Fixed in |
 |---|---|---|
