@@ -48,7 +48,7 @@ def start_thread(fn):
     def wrap():
         try:
             fn()
-        except BaseException as exc:  # noqa: BLE001 - re-raised in the test thread by finish()
+        except BaseException as exc:  # re-raised in the test thread by finish()
             errors.append(exc)
         finally:
             connections.close_all()

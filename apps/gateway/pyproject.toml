@@ -5,7 +5,14 @@ target-version = "py312"
 extend-exclude = ["**/migrations/**"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "W", "B"]
+# pycodestyle, pyflakes, isort, bugbear, pyupgrade, simplify, comprehensions, returns, Ruff's own rules,
+# and a few pylint checks that catch dead or redundant code.
+select = ["E", "F", "I", "W", "B", "UP", "SIM", "C4", "PIE", "RET", "RUF", "PLC0414", "PLR1714", "PLR5501", "PLW0120"]
+ignore = [
+    "RUF012",  # Django declares Meta, admin and serializer options as mutable class attributes by design.
+    "UP038",   # Deprecated upstream: `isinstance(x, (A, B))` is the faster form.
+    "SIM102",  # A guard followed by a validation reads better as two `if`s than as one long condition.
+]
 
 [tool.coverage.run]
 branch = true

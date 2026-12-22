@@ -33,7 +33,6 @@ from primero.audit.writer import record
 from primero.connectors.errors import ConnectorError
 from primero.connectors.primero.connector import PrimeroConnector
 from primero.connectors.primero.schema import PrimeroSchema
-from primero.connectors.primero.schema import text as text
 from primero.destinations import LEGACY_DESTINATION, destination_filter
 from primero.enums import ActorType, NeedsActionCode, OperationStatus, OperationType, Step
 from primero.models import GatewayState, JobRun, Operation

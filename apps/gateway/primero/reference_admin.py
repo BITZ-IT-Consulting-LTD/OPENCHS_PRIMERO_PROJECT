@@ -48,7 +48,7 @@ class ReferenceAdmin(admin.ModelAdmin):
         return False
 
     def get_urls(self):
-        return [path("upload/", self.admin_site.admin_view(self.upload), name="reference_upload")] + super().get_urls()
+        return [path("upload/", self.admin_site.admin_view(self.upload), name="reference_upload"), *super().get_urls()]
 
     def change_view(self, request, object_id, form_url="", extra_context=None):
         obj = self.get_object(request, object_id)

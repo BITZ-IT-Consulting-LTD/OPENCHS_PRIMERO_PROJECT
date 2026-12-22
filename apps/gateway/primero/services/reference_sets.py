@@ -57,7 +57,7 @@ def validate_rows(rows):
             or code in index
         ):
             raise ReferenceError(f"Invalid or duplicate reference in row {i}.")
-        index[code] = dict(code=code, label=label, parent_code=parent)
+        index[code] = {"code": code, "label": label, "parent_code": parent}
     levels = {"": -1}
     for code in index:
         chain = []

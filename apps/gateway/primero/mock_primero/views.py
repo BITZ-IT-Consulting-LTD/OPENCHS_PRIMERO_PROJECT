@@ -19,7 +19,7 @@ import base64
 import secrets
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from rest_framework import status
 from rest_framework.parsers import FormParser, JSONParser
@@ -361,7 +361,7 @@ def _transition(case_id: str, data: dict) -> dict:
         "record_type": "case",
         "transitioned_by": "mock.integration",
         "status": "in_progress",
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(UTC).isoformat(),
         "remote": False,
         "consent_overridden": False,
         **data,

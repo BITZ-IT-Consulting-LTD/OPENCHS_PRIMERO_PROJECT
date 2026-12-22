@@ -6,7 +6,7 @@ import json
 import secrets
 import ssl
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -279,7 +279,7 @@ def test_reject_unapproved_token_url_bindings_and_relative_client_key(policy, se
 def _certificate(tmp, name, issuer=None):
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     signer, issuer_name = (issuer[0], issuer[1].subject) if issuer else (key, subject)
     builder = (
         x509.CertificateBuilder()

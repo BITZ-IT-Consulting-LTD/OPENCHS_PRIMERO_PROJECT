@@ -8,8 +8,8 @@ from cryptography.fernet import Fernet
 os.environ["DEBUG"] = "True"
 os.environ["PRIMERO_MOCK_ENABLED"] = "True"
 
-from .settings import *  # noqa: E402,F401,F403
-from .settings import BASE_DIR, DATABASES, PRIMERO  # noqa: E402
+from .settings import *  # noqa: F403
+from .settings import BASE_DIR, DATABASES, PRIMERO
 
 # Parallel runs against one database server each need their own test database.
 DATABASES["default"]["TEST"] = {"NAME": os.environ.get("TEST_DB_NAME") or None}

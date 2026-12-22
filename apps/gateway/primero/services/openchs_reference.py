@@ -167,7 +167,7 @@ def _read_tree(base, root, *, token=None, config=None, root_only=False, json_tre
                     ]
                     if len(roots) != 1:
                         raise ReferenceError("The service did not identify the requested root.")
-                    rows.append(dict(code=parent, label=roots[0][5], parent_code=""))
+                    rows.append({"code": parent, "label": roots[0][5], "parent_code": ""})
                 for child in children:
                     if not isinstance(child, list) or len(child) < 9:
                         raise ReferenceError("Invalid reference row.")
@@ -179,7 +179,7 @@ def _read_tree(base, root, *, token=None, config=None, root_only=False, json_tre
                         or len(seen) >= MAX_ROWS
                     ):
                         raise ReferenceError("Invalid, duplicate or excessive reference rows.")
-                    rows.append(dict(code=code, label=child[5], parent_code=parent))
+                    rows.append({"code": code, "label": child[5], "parent_code": parent})
                     seen.add(code)
                     if not root_only:
                         pending.append(code)

@@ -107,7 +107,7 @@ def test_a_late_commit_is_never_skipped(api):
                 Operation.objects.filter(pk=first).update(status="sending")  # takes its transaction id now
                 opened.set()
                 assert release.wait(WAIT)
-        except BaseException as exc:  # noqa: BLE001 - surfaced below
+        except BaseException as exc:  # surfaced below
             errors.append(exc)
         finally:
             connections.close_all()

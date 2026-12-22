@@ -1,5 +1,6 @@
 """Pure value transforms (System Design Document, 8.4.1)."""
 
+import contextlib
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -327,10 +328,8 @@ TRANSFORM_SPECS = [
 @pytest.mark.parametrize("raw", HOSTILE_INPUTS, ids=lambda v: type(v).__name__ + ":" + ascii(v)[:20])
 def test_no_transform_raises_anything_but_the_documented_errors(spec, raw):
     """A transform returns a value, or raises InvalidValue / UnmappedValue. Never another exception."""
-    try:
+    with contextlib.suppress(InvalidValue, UnmappedValue):
         apply_transform(spec, raw, FakeCfg)
-    except (InvalidValue, UnmappedValue):
-        pass
 
 
 def test_every_registered_transform_is_in_the_fuzz_list():

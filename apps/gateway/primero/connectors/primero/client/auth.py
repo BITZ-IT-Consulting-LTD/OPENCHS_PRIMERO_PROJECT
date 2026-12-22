@@ -1,9 +1,6 @@
 """Primero-specific session login and selection of shared authenticators."""
 
-import time as time
 from urllib.parse import unquote
-
-import requests as requests
 
 from primero.connectors import errors
 from primero.connectors.auth import (
@@ -12,9 +9,6 @@ from primero.connectors.auth import (
     BasicAuth,
     BearerAuth,
     Credentials,
-)
-from primero.connectors.auth import (
-    DEFAULT_TOKEN_LIFETIME as DEFAULT_TOKEN_LIFETIME,
 )
 
 CSRF_COOKIE = "CSRF-TOKEN"

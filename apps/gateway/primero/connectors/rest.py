@@ -80,6 +80,7 @@ class RestConfig(OutboundAuthConfig):
             raise ValueError("Reconciliation path must identify the remote record.")
         if not isinstance(self.status_map, dict):
             raise ValueError("Use a JSON object to map REST progress values.")
+        # Status polling is optional; once any part of it is set, all of it must be valid.
         if self.status_path or self.status_json_path or self.status_map:
             if (
                 "{remote_id}" not in self.status_path

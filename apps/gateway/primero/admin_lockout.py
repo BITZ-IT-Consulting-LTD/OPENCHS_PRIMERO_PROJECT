@@ -12,6 +12,7 @@ Deliberately small instead of django-axes: no extra dependency or tables to patc
 already audited and alerted by `primero.security`. Eviction of the cache key by Redis only shortens a lock.
 """
 
+import contextlib
 import hashlib
 
 from django.conf import settings
@@ -76,7 +77,9 @@ class LockoutBackend(ModelBackend):
 
 @receiver(user_logged_in)
 def clear_on_success(sender, user, request=None, **kwargs):
-    try:
+    """Reset the failed-login counter after a successful login.
+
+    Best effort: a cache outage must never turn a successful login into an error.
+    """
+    with contextlib.suppress(Exception):
         cache.delete(_key("user", user.get_username()))
-    except Exception:
-        pass

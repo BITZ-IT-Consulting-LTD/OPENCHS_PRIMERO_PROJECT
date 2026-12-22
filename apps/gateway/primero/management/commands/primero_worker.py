@@ -1,3 +1,5 @@
+"""`manage.py primero_worker`: run the delivery worker loop."""
+
 from django.core.management.base import BaseCommand
 
 from primero.worker.loop import Worker

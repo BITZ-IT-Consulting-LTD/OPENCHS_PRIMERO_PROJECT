@@ -16,7 +16,7 @@ def full_jitter(delay_seconds: float) -> float:
     """A random delay in [MIN, delay]; zero stays zero (immediate)."""
     if delay_seconds <= 0:
         return 0.0
-    return max(MIN_DELAY_SECONDS, random.uniform(0, delay_seconds))  # noqa: S311 (not security relevant)
+    return max(MIN_DELAY_SECONDS, random.uniform(0, delay_seconds))  # jitter only: not security relevant
 
 
 def capped_retry_after(seconds: float | None) -> float:

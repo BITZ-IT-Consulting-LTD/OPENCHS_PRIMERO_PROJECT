@@ -1,3 +1,8 @@
+"""Liveness and readiness summaries for `/api/primero/v1/health` and `primero_check`.
+
+Reports states only (ok, stale, unavailable): never case data or configuration values.
+"""
+
 import ipaddress
 from datetime import timedelta
 

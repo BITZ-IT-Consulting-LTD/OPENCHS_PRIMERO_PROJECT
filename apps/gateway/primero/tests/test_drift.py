@@ -64,7 +64,7 @@ def test_changed_label_on_approved_row_blocks(cfg):
 
 def test_unknown_target_field_blocks(cfg):
     extra = Rule(target="village_name", source="case.village", transform="trim")
-    changed = dataclasses.replace(cfg, case_rules=cfg.case_rules + (extra,))
+    changed = dataclasses.replace(cfg, case_rules=(*cfg.case_rules, extra))
     assert ("field_missing", "target village_name") in codes(
         drift.check(changed, schema(), config_data.RECIPIENTS).errors
     )

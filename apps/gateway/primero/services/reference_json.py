@@ -45,8 +45,7 @@ def tree_options(data, root):
             raise ReferenceError("Choose valid JSON field paths or array indexes.")
     parameter, limit = values["page_parameter"], values["page_cap"]
     if (
-        parameter
-        and (values["next_link"] or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,47}", parameter))
+        (parameter and (values["next_link"] or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,47}", parameter)))
         or type(limit) is not int
         or not 1 <= limit <= 100
     ):

@@ -18,6 +18,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 from primero.connectors import connector_for
 from primero.connectors.errors import ConnectorError
+from primero.connectors.primero.schema import text
 from primero.mapping import drift
 from primero.mapping.config import MappingConfigError, get_mapping
 from primero.mapping.transforms import parse_transform
@@ -35,7 +36,7 @@ def q(value) -> str:
 def table(header: list[str], rows) -> list[str]:
     lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
     lines += ["| " + " | ".join(cell(v) for v in row) + " |" for row in rows]
-    return lines + [""]
+    return [*lines, ""]
 
 
 class Command(BaseCommand):
@@ -86,7 +87,7 @@ class Command(BaseCommand):
                 (
                     f"{f['form']} (subform)" if f["nested"] else f["form"],
                     f"`{f['name']}`",
-                    drift.text(f.get("display_name")),
+                    text(f.get("display_name")),
                     f.get("type"),
                     "yes" if f.get("required") else "",
                     schema.option_source(f["name"]),

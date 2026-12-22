@@ -70,10 +70,8 @@ def envelope_profile(config=None):
     required = config.get("required", ["reporter_anonymous"] if name == "openchs" else [])
     consent = config.get("consent", "required")
     override = config.get("allow_vital_interests", True)
-    if (
-        not isinstance(field, str)
-        or field
-        and (not NAME.fullmatch(field) or field in REQUIRED_CORE or field in OPTIONAL - {"abr_id"})
+    if not isinstance(field, str) or (
+        field and (not NAME.fullmatch(field) or field in REQUIRED_CORE or field in OPTIONAL - {"abr_id"})
     ):
         raise ValueError("Choose a dedicated identifier field name.")
     if not isinstance(required, list) or not all(
@@ -84,7 +82,7 @@ def envelope_profile(config=None):
         raise ValueError("Choose a consent policy and emergency override setting.")
     if name == "openchs" and consent != "required":
         raise ValueError("The OPENCHS profile requires consent.")
-    if not isinstance(pattern, str) or pattern and not field:
+    if not isinstance(pattern, str) or (pattern and not field):
         raise ValueError("An identifier regex requires an identifier field.")
     if pattern:
         _check_pattern(pattern)

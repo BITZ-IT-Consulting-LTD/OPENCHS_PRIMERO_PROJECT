@@ -1,3 +1,7 @@
+"""Mapping workbench admin pages: drafts, value tables, field suggestions, samples, approval,
+export and rollback (System Design Document, section 8.3). Staff only; never shows case content.
+"""
+
 import base64
 import json
 from difflib import unified_diff

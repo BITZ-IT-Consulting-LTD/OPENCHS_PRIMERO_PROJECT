@@ -5,6 +5,7 @@ only in the tests that need it, so the SSRF refusals are exercised against the d
 """
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import io
@@ -122,17 +123,16 @@ def test_private_loopback_and_link_local_addresses_are_refused(host, policy):
 
 
 def test_hostname_resolving_to_a_private_address_is_refused(policy):
-    with mock.patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("10.0.0.7", 443))]):
-        with pytest.raises(transport.UnsafeTarget) as refused:
-            transport.validate_url("https://callback.example.org/hook", policy)
+    private = [(2, 1, 6, "", ("10.0.0.7", 443))]
+    with mock.patch("socket.getaddrinfo", return_value=private), pytest.raises(transport.UnsafeTarget) as refused:
+        transport.validate_url("https://callback.example.org/hook", policy)
     assert refused.value.code == "address_not_allowed"
 
 
 def test_one_private_answer_among_public_ones_refuses_the_host(policy):
-    answers = PUBLIC + [(2, 1, 6, "", ("192.168.0.5", 443))]
-    with mock.patch("socket.getaddrinfo", return_value=answers):
-        with pytest.raises(transport.UnsafeTarget):
-            transport.validate_url("https://callback.example.org/hook", policy)
+    answers = [*PUBLIC, (2, 1, 6, "", ("192.168.0.5", 443))]
+    with mock.patch("socket.getaddrinfo", return_value=answers), pytest.raises(transport.UnsafeTarget):
+        transport.validate_url("https://callback.example.org/hook", policy)
 
 
 def test_public_host_and_allow_listed_private_network_pass(policy):
@@ -145,9 +145,9 @@ def test_public_host_and_allow_listed_private_network_pass(policy):
 
 
 def test_unresolvable_host_is_refused(policy):
-    with mock.patch("socket.getaddrinfo", side_effect=transport.socket.gaierror):
-        with pytest.raises(transport.UnsafeTarget) as refused:
-            transport.validate_url("https://nowhere.example.org/hook", policy)
+    unresolvable = mock.patch("socket.getaddrinfo", side_effect=transport.socket.gaierror)
+    with unresolvable, pytest.raises(transport.UnsafeTarget) as refused:
+        transport.validate_url("https://nowhere.example.org/hook", policy)
     assert refused.value.code == "resolve_failed"
 
 
@@ -195,10 +195,8 @@ class Receiver:
                 payload = b"x" * 200_000 if outer.extra.get("X-Big") else b"ok"
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
-                try:
+                with contextlib.suppress(OSError):
                     self.wfile.write(payload)
-                except OSError:
-                    pass
 
             def log_message(self, *args):
                 pass

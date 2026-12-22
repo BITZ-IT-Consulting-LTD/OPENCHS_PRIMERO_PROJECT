@@ -14,4 +14,4 @@ def os_user() -> str:
 def actor_name(by: str | None) -> str:
     """Never the literal 'cli': the audit trail must say who ran the command."""
     name = (by or "").strip()
-    return f"os:{os_user()}" if not name else name
+    return name or f"os:{os_user()}"

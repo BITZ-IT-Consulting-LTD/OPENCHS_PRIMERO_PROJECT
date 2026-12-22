@@ -59,7 +59,7 @@ def submit(client_cred, n, service="health_medical_service", **referral):
 
 def test_findings_are_scoped_by_what_they_are_about(cfg):
     extra = Rule(target="village_name", source="case.village", transform="trim")
-    changed = dataclasses.replace(cfg, case_rules=cfg.case_rules + (extra,))
+    changed = dataclasses.replace(cfg, case_rules=(*cfg.case_rules, extra))
     services = {
         **cfg.services,
         "health_medical_service": {**cfg.services["health_medical_service"], "transitioned_to": "gone.user"},

@@ -1,3 +1,5 @@
+"""`manage.py primero_check`: readiness check, optionally with audit-chain and drift checks."""
+
 import json
 
 from django.core.management.base import BaseCommand, CommandError

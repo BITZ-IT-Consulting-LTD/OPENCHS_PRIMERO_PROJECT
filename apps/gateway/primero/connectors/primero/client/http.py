@@ -6,6 +6,7 @@ Request and response bodies are never logged.
 
 import base64
 import binascii
+import contextlib
 import logging
 import ssl
 import time
@@ -86,10 +87,8 @@ def _request_credentials(headers, cookies, login):
     scheme, _, credential = auth.partition(" ")
     values.extend((auth, credential))
     if scheme == "Basic":
-        try:
+        with contextlib.suppress(UnicodeError, binascii.Error):
             values.extend(base64.b64decode(credential, validate=True).decode().split(":", 1))
-        except (UnicodeError, binascii.Error):
-            pass
     if isinstance(login, dict):
         user = login.get("user", {})
         values.extend((user.get("user_name"), user.get("password")))
@@ -173,7 +172,7 @@ def _error_details(response: requests.Response, *, sensitive=()) -> tuple[str | 
         if value is None:
             return None
         text = str(value)
-        if any(secret == text or len(secret) >= 4 and secret in text for secret in sensitive):
+        if any(secret == text or (len(secret) >= 4 and secret in text) for secret in sensitive):
             return None
         return text[:limit] or None
 

@@ -307,10 +307,10 @@ def _matches_type(value, types):
     kind = PYTHON_TYPES.get(type(value))
     if kind == "number" and value.is_integer():
         return "integer" in types or "number" in types
-    return kind in types or kind == "integer" and "number" in types
+    return kind in types or (kind == "integer" and "number" in types)
 
 
 def _same_choice(value, choice):
     return value == choice and (
-        type(value) is type(choice) or type(value) in (int, float) and type(choice) in (int, float)
+        type(value) is type(choice) or (type(value) in (int, float) and type(choice) in (int, float))
     )

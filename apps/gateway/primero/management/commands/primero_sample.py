@@ -1,3 +1,9 @@
+"""`manage.py primero_sample`: validate a local Create Referral sample; optionally deliver it to a mock.
+
+Samples are read only from git-ignored files under `data/`, so case-like test data never
+reaches the public repository.
+"""
+
 import json
 import subprocess
 import unicodedata

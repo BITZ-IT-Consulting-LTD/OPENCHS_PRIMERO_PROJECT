@@ -14,6 +14,7 @@ approved row and a second person (`--approved-by` differs from `--by`).
 """
 
 import base64
+import contextlib
 import hashlib
 import logging
 import threading
@@ -339,10 +340,8 @@ def rollback(*, by: str, to: str | None = None, route_id=None) -> dict:
 
 def format_entry(entry: dict) -> str:
     at = entry.get("at", "")
-    try:
+    with contextlib.suppress(ValueError):
         at = datetime.fromisoformat(at).strftime("%Y-%m-%d %H:%M:%S")
-    except ValueError:
-        pass
     return (
         f"{at}  {entry.get('action', ''):<13} {entry['hash'][:12]}  {entry.get('version', '')}  "
         f"by={entry.get('by', '')} approved_by={entry.get('approved_by') or '-'}"

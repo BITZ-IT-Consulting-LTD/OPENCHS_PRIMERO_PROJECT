@@ -1,3 +1,5 @@
+"""`manage.py primero_refset`: list, upload or fetch source reference trees and schedule their refresh."""
+
 from pathlib import Path
 
 from django.core.exceptions import ValidationError

@@ -66,7 +66,7 @@ def header_allowed(name, reserved=()):
 
 
 def safe_text(value, limit):
-    return isinstance(value, str) and len(value) <= limit and (not value or value.isascii() and value.isprintable())
+    return isinstance(value, str) and len(value) <= limit and (not value or (value.isascii() and value.isprintable()))
 
 
 def certificate_names(cert_env, key_env):

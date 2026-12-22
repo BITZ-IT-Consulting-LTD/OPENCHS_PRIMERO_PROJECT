@@ -1,3 +1,5 @@
+"""Routes of the mock Primero API v2, plus `_scenario`, `_progress` and `_idp` test controls."""
+
 from django.urls import path
 
 from . import views

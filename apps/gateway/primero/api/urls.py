@@ -1,3 +1,5 @@
+"""Routes of the inbound API under `/api/primero/v1/` (System Design Document, section 6.3)."""
+
 from django.urls import path, re_path
 
 from . import errors, views

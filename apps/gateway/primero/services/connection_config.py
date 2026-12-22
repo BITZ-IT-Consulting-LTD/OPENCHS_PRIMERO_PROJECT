@@ -229,7 +229,9 @@ def reject_inline_credentials(data):
             pending.extend(item.values())
         elif isinstance(item, list):
             pending.extend(item)
-        elif isinstance(item, str) and any(secret == item or len(secret) >= 8 and secret in item for secret in values):
+        elif isinstance(item, str) and any(
+            secret == item or (len(secret) >= 8 and secret in item) for secret in values
+        ):
             raise ValidationError("Use environment variable names instead of credential values.")
 
 

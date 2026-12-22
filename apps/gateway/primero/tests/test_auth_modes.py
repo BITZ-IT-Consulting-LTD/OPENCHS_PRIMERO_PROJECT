@@ -6,11 +6,11 @@ import json
 import pytest
 import requests
 
+from primero.connectors import auth as auth_module
 from primero.connectors import errors
-from primero.connectors.primero.client import auth as auth_module
+from primero.connectors.auth import DEFAULT_TOKEN_LIFETIME
 from primero.connectors.primero.client.auth import (
     DEFAULT_PAUSE_SECONDS,
-    DEFAULT_TOKEN_LIFETIME,
     BasicAuth,
     BearerAuth,
     Credentials,

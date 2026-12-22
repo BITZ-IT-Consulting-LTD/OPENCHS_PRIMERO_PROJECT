@@ -2,7 +2,7 @@
 
 import enum
 import re
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from uuid import UUID
 
 from django.conf import settings
@@ -85,8 +85,8 @@ def _instant(value):
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc), True
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC), True
 
 
 def _day(value):

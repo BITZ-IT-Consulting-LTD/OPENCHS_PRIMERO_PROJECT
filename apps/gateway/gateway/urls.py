@@ -1,3 +1,5 @@
+"""Root URL configuration: admin pages, the inbound API, metrics and (outside production) the mock."""
+
 from django.conf import settings
 from django.contrib import admin
 from django.contrib.staticfiles.urls import staticfiles_urlpatterns
