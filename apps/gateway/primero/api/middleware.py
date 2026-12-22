@@ -33,7 +33,8 @@ class RequestIdMiddleware:
             # No declared length to check and the body would be ignored: refuse instead of guessing.
             return RequestIdMiddleware._refuse(request, 411, "length_required")
         length = request.META.get("CONTENT_LENGTH") or "0"
-        if length.isdigit() and int(length) > settings.DATA_UPLOAD_MAX_MEMORY_SIZE:
+        # ASCII digits only: str.isdigit() also accepts characters such as "²" that int() cannot read.
+        if length.isascii() and length.isdecimal() and int(length) > settings.DATA_UPLOAD_MAX_MEMORY_SIZE:
             return RequestIdMiddleware._refuse(request, 413, "payload_too_large")
         return None  # the parser enforces the same limit on the bytes it reads
 

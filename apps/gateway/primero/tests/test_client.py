@@ -3,9 +3,10 @@
 import uuid
 
 import pytest
+import requests
 
 from primero.connectors import errors
-from primero.connectors.primero.client import BearerAuth, CreateResult, PrimeroClient
+from primero.connectors.primero.client import BearerAuth, CreateResult, PrimeroClient, http
 from primero.connectors.primero.client.auth import Credentials
 from primero.connectors.primero.client.http import HttpConfig, PrimeroHttp
 
@@ -415,6 +416,16 @@ def test_rate_limit_carries_retry_after(make_client, mock_primero_state):
     with pytest.raises(errors.RateLimited) as raised:
         make_client().get_forms()
     assert raised.value.retry_after == 30
+
+
+@pytest.mark.parametrize(
+    "header, expected", [("30", 30), (" 7 ", 7), ("\u00b2", None), ("Wed, 21 Oct 2026 07:28:00 GMT", None)]
+)
+def test_retry_after_reads_only_plain_seconds(header, expected):
+    """Retry-After is used only when it is a plain number of seconds; anything else is ignored, never raised."""
+    response = requests.Response()
+    response.headers["Retry-After"] = header
+    assert http._retry_after(response) == expected
 
 
 def test_unavailable_then_recovers(make_client, mock_primero_state):

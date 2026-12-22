@@ -193,7 +193,7 @@ def _error_details(response: requests.Response, *, sensitive=()) -> tuple[str | 
 
 def _retry_after(response: requests.Response) -> int | None:
     value = response.headers.get("Retry-After", "").strip()
-    return int(value) if value.isdigit() else None
+    return int(value) if value.isascii() and value.isdecimal() else None
 
 
 def _path_template(path: str) -> str:

@@ -129,7 +129,7 @@ def constant(raw, arg, cfg):
     """The rule's own argument, not the source value: `true` and `false` become booleans, digits an integer."""
     if arg in ("true", "false"):
         return arg == "true"
-    return int(arg) if arg and arg.isdigit() else arg
+    return int(arg) if arg and arg.isascii() and arg.isdecimal() else arg
 
 
 def _lookup_one(value, table: str, cfg) -> str:

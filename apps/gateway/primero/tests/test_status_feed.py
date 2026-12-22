@@ -169,9 +169,13 @@ def test_invalid_cursor_is_a_400(api, value):
     assert response.json()["error"]["code"] == "malformed_request"
 
 
-@pytest.mark.parametrize("value", ["0", "-1", "abc", "501"])
+# "%C2%B2" is a superscript two: a Unicode digit that int() cannot read.
+@pytest.mark.parametrize("value", ["0", "-1", "abc", "501", "%C2%B2", "%D9%A3"])
 def test_invalid_limit_is_a_400(api, value):
-    assert api.get(f"{FEED}?limit={value}").status_code == 400
+    """A limit that is not a plain ASCII number in range is refused as malformed, never a server error."""
+    response = api.get(f"{FEED}?limit={value}")
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "malformed_request"
 
 
 def test_feed_requires_authentication():

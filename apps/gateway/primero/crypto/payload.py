@@ -26,7 +26,7 @@ class PayloadCipher:
         keys, order = {}, []
         for entry in filter(None, (part.strip() for part in value.split(","))):
             key_id, sep, key = entry.partition(":")
-            if not sep or not key_id.isdigit():
+            if not sep or not (key_id.isascii() and key_id.isdecimal()):
                 raise ImproperlyConfigured("PRIMERO_PAYLOAD_KEYS entries must look like '<id>:<fernet key>'")
             if int(key_id) in keys:
                 raise ImproperlyConfigured(f"PRIMERO_PAYLOAD_KEYS lists key id {int(key_id)} more than once")

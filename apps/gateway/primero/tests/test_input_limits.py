@@ -67,6 +67,15 @@ def test_oversized_body_is_refused_on_the_bytes_read_when_the_header_lies(api, m
     assert response.status_code == 413 and error_code(response) == "payload_too_large"
 
 
+def test_a_non_ascii_declared_length_is_not_a_server_error(api):
+    """A Content-Length of Unicode digits is not a number to compare; the request fails as a client error.
+
+    Django then reads no body, so the referral is refused as incomplete, in the usual envelope.
+    """
+    response = post_raw(api, b"{}", CONTENT_LENGTH="\u00b2")
+    assert response.status_code == 422 and error_code(response) == "validation_failed"
+
+
 def test_chunked_body_is_refused(api):
     response = post_raw(api, b'{"a":"' + b"x" * (300 * 1024) + b'"}', HTTP_TRANSFER_ENCODING="chunked")
     assert response.status_code == 411 and error_code(response) == "length_required"

@@ -189,7 +189,7 @@ def parse_limit(value: str | None) -> int:
     """The feed page size: the default when absent, otherwise a whole number from 1 to FEED_MAX_LIMIT."""
     if value is None:
         return FEED_DEFAULT_LIMIT
-    if not value.isdigit() or not 1 <= int(value) <= FEED_MAX_LIMIT:
+    if not (value.isascii() and value.isdecimal()) or not 1 <= int(value) <= FEED_MAX_LIMIT:
         raise ApiError(400, "malformed_request", [{"path": "limit", "code": "invalid"}])
     return int(value)
 
