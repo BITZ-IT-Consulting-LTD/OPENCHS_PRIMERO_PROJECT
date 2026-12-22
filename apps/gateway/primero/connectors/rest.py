@@ -268,11 +268,13 @@ class RestConnector:
         return DriftReport()
 
     def verify(self, payload, state):
-        """Read the record back; FieldsNotSaved unless it shows every value in `payload`. Needs a read path."""
-        if self.config.reconcile_path:
+        """Read the record back; FieldsNotSaved naming the fields it did not keep. Needs a read path."""
+        if self.config.reconcile_path and payload:
             response = state.call(lambda: self._readback(state.operation.referral.primero_case_uuid))
-            if not self._matches_fields(response, payload):
-                raise errors.FieldsNotSaved(sorted(payload))
+            record = response if isinstance(response, dict) else {}
+            unsaved = sorted(key for key, value in payload.items() if record.get(key) != value)
+            if unsaved:
+                raise errors.FieldsNotSaved(unsaved)
 
     def read_progress(self, target, mapping):
         """Map the value at `status_json_path` through `status_map` (section 8.12).

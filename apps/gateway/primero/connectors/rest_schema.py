@@ -58,6 +58,8 @@ def _read_document(blob):
             if any(isinstance(event, yaml.AliasEvent) for event in yaml.parse(source)):
                 raise SchemaError("YAML aliases are not supported in REST schema uploads.") from None
             data = yaml.safe_load(source)
+    except SchemaError:
+        raise  # already a specific message (a non-finite constant, a YAML alias); SchemaError is a ValueError
     except (UnicodeError, RecursionError, ValueError, yaml.YAMLError):
         # ValueError covers integers past Python's digit limit, which json and yaml raise unwrapped.
         raise SchemaError("Choose a valid JSON or YAML file.") from None
