@@ -77,6 +77,23 @@ def test_create_records_decision_and_audit(api):
     assert event.data["consent_status"] == "given" and event.data["emergency"] is True
 
 
+GIVEN = {"status": "given", "lawful_basis": "consent"}
+
+
+@pytest.mark.parametrize("consent_body", [{**GIVEN, "obtained_from": None}, GIVEN], ids=["null", "omitted"])
+def test_consent_obtained_from_is_optional(api, consent_body):
+    response = create(api, referral={"consent": consent_body})
+    assert response.status_code == 202
+    assert Referral.objects.get().consent_obtained_from == ""
+
+
+def test_consent_obtained_from_must_be_known_when_sent(api):
+    response = create(api, referral={"consent": {**GIVEN, "obtained_from": "neighbour"}})
+    assert response.status_code == 422
+    assert ("referral.consent.obtained_from", "invalid_choice") in codes(response)
+    assert not Referral.objects.exists()
+
+
 def test_vital_interests_records_authoriser_and_override(api):
     assert create(api, referral={"consent": VITAL, "emergency": True}).status_code == 202
     row = Referral.objects.get()

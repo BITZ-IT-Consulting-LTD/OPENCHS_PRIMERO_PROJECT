@@ -646,7 +646,7 @@ Request: an envelope (`referral`) plus the helpline case object (`case`). Append
 | `referral.abr_id` | string | Optional. If present: 12 digits, first digit 0/1, seventh digit 1/2 |
 | `referral.consent.status` | enum | `given`, `declined`, `withdrawn`, `not_obtainable` |
 | `referral.consent.lawful_basis` | enum | `consent`, `vital_interests` |
-| `referral.consent.obtained_from` | enum | `child`, `caregiver`, `other` |
+| `referral.consent.obtained_from` | enum | Optional: `child`, `caregiver`, `other`. Missing or `null` is stored as blank |
 | `referral.consent.supervisor_authorised_by` | string | Required when `lawful_basis = vital_interests` |
 | `case` | object | The helpline case object, which must contain `id`, `narrative` and `clients[0]` (the child). Optional: `perpetrators[]`, `reporter_*`, `cat_id_*`, location and incident fields |
 

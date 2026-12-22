@@ -35,7 +35,8 @@ IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9_-]{8,100}$")
 class ConsentSerializer(serializers.Serializer):
     status = serializers.ChoiceField(["given", "declined", "withdrawn", "not_obtainable"])
     lawful_basis = serializers.ChoiceField(["consent", "vital_interests"])
-    obtained_from = serializers.ChoiceField(["child", "caregiver", "other"])
+    # Optional: a helpline that does not record who gave consent sends null or leaves it out.
+    obtained_from = serializers.ChoiceField(["child", "caregiver", "other"], required=False, allow_null=True)
     supervisor_authorised_by = serializers.CharField(max_length=150, required=False, allow_null=True, allow_blank=True)
 
 

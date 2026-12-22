@@ -216,7 +216,7 @@ def submit_create_referral(
     decision = {
         "consent_status": consent.get("status", ""),
         "lawful_basis": consent.get("lawful_basis", ""),
-        "consent_obtained_from": consent.get("obtained_from", ""),
+        "consent_obtained_from": consent.get("obtained_from") or "",
         "consent_authorised_by": (consent.get("supervisor_authorised_by") or "").strip(),
         "consent_updated_at": Now() if consent else None,
         "emergency": bool(referral_in.get("emergency")),
