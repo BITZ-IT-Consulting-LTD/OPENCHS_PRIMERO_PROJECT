@@ -11,6 +11,7 @@ FACTORIES = {
 
 
 def connector_for(kind: str = "primero", **options) -> Connector:
+    """Build the connector registered under `kind` with `options`; ValueError for an unknown kind."""
     try:
         dotted = FACTORIES[kind]
     except KeyError:

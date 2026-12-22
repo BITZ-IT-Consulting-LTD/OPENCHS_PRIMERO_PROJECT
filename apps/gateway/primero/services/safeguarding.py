@@ -4,6 +4,7 @@ from primero.enums import CONSENT_STOPS_UPDATES
 
 
 def has_supervisor(consent):
+    """Whether the consent names the supervisor who authorised it (a non-blank `supervisor_authorised_by`)."""
     supervisor = consent.get("supervisor_authorised_by")
     return isinstance(supervisor, str) and bool(supervisor.strip())
 
@@ -33,12 +34,18 @@ def _route_issues(consent, prefix, allow_vital_interests, *, on_update=False):
 
 
 def create_issues(consent, *, required=True, allow_vital_interests=True):
+    """Consent issues for a new referral. A missing consent is an issue only when the route requires consent."""
     if not consent:
         return [("referral.consent", "required")] if required else []
     return _route_issues(consent, "referral.consent", allow_vital_interests)
 
 
 def update_issues(consent, *, allow_vital_interests=True):
+    """Consent issues for a Send Update. No consent block raises no issue.
+
+    A withdrawn or declined consent stops updates, unless the lawful basis is vital interests and a
+    supervisor authorised it.
+    """
     if not consent:
         return []
     issues = _route_issues(consent, "consent", allow_vital_interests, on_update=True)
@@ -49,4 +56,5 @@ def update_issues(consent, *, allow_vital_interests=True):
 
 
 def decision_issues(consent, *, allow_vital_interests=True):
+    """Consent issues for a consent decision recorded against an existing referral."""
     return _route_issues(consent, "consent", allow_vital_interests, on_update=True)

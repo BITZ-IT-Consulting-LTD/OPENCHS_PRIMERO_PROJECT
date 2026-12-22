@@ -9,6 +9,8 @@ from .chain import CHECKPOINT_EVENT, GENESIS_HASH, hash_of
 
 @dataclass(frozen=True)
 class ChainReport:
+    """Outcome of a chain walk: events checked, and the first broken event's id and reason (None when whole)."""
+
     events_checked: int
     first_broken_id: int | None
     reason: str = ""

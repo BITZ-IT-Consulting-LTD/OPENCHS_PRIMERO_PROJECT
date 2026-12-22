@@ -20,6 +20,8 @@ from .client.http import HttpConfig, PrimeroHttp
 
 @dataclass(frozen=True)
 class PrimeroConfig:
+    """Approved settings of a database-managed Primero destination. Secrets are environment variable names."""
+
     base_url: str
     auth_mode: str = "basic"
     username_env: str = ""
@@ -38,6 +40,11 @@ class PrimeroConfig:
     ca_bundle: str = ""
 
     def validate(self, *, resolve=False):
+        """Refuse (ValueError or UnsafeTarget) an unsafe or inconsistent configuration.
+
+        Every credential name must be bound to the host that receives it: IdP client credentials to the
+        token host, all other names to the Primero host. With `resolve`, DNS is checked as well.
+        """
         validate_origin(self.base_url, resolve=resolve)
         endpoint_policy()
         if self.auth_mode not in ("basic", "session", "bearer", "idp"):
@@ -94,12 +101,20 @@ class PrimeroConfig:
         return self.username_env, self.secret_env
 
     def credential_names(self):
+        """Every variable name this destination reads: authentication, then the client TLS pair."""
         return self._auth_names() + certificate_names(self.client_cert_env, self.client_key_env)
 
     def missing_secrets(self):
+        """The variable names this destination needs that are unset."""
         return missing_env(self.credential_names())
 
     def make_client(self):
+        """Validate, read the secrets from the environment and build a PrimeroClient.
+
+        AuthError when a secret is unset. `bearer` is IdP mode with a static token. Primero and token
+        requests both go to checked addresses only, and the token host receives the client certificate only
+        when `token_client_certificate` is set.
+        """
         from primero.connectors.errors import AuthError
 
         self.validate()

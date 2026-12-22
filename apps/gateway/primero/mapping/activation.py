@@ -43,14 +43,17 @@ _parsed: dict[str, MappingConfig] = {}
 
 
 def snapshot_key(digest: str) -> str:
+    """The GatewayState key of the immutable snapshot for a mapping hash."""
     return f"mapsnap:{digest[:32]}"
 
 
 def is_production() -> bool:
+    """True when PRIMERO_ENVIRONMENT is production, where the activation gate applies."""
     return settings.PRIMERO.get("ENVIRONMENT", "development") == "production"
 
 
 def clear_cache() -> None:
+    """Forget the snapshots parsed by this process; the next use parses them again from the database."""
     with _lock:
         _parsed.clear()
 
@@ -79,6 +82,10 @@ def _config_from_snapshot(snap: dict) -> MappingConfig:
 
 
 def load_snapshot(digest: str) -> MappingConfig:
+    """The mapping held in a stored snapshot, parsed once per process.
+
+    Raises MappingConfigError when the snapshot is missing or its content no longer matches its hash.
+    """
     with _lock:
         cfg = _parsed.get(digest)
     if cfg is not None:
@@ -97,6 +104,7 @@ def _scope_key(key: str, route_id: int | None) -> str:
 
 
 def active_pointer(route_id: int | None = None) -> dict | None:
+    """The active pointer (hash, version, by, approved_by, at) of the default mapping or a route, or None."""
     return (
         GatewayState.objects.filter(key=_scope_key(ACTIVE_KEY, route_id)).values_list("value", flat=True).first()
         or None
@@ -119,6 +127,7 @@ def active_mapping(route_id: int | None = None) -> MappingConfig:
 
 
 def mapping_ready() -> tuple[bool, str | None]:
+    """(True, None) when the active mapping can be loaded, else (False, the reason)."""
     try:
         active_mapping()
     except (MappingConfigError, OSError, DatabaseError) as exc:
@@ -127,6 +136,7 @@ def mapping_ready() -> tuple[bool, str | None]:
 
 
 def history(route_id=None) -> list[dict]:
+    """The activations and rollbacks of the default mapping or a route, most recent last."""
     row = (
         GatewayState.objects.filter(key=_scope_key(HISTORY_KEY, route_id)).values_list("value", flat=True).first() or {}
     )
@@ -162,6 +172,11 @@ def row_diff(old: MappingConfig | None, new: MappingConfig) -> dict[str, int]:
 
 
 def production_problems(cfg: MappingConfig, by: str, approved_by: str | None) -> list[str]:
+    """Why a production activation is refused (section 8.3); empty when it may go ahead.
+
+    It needs a complete approval block, `approved_by` and `approved_on` on every approved lookup row,
+    and an approver other than the person activating (two-person rule).
+    """
     problems = []
     approval = cfg.approval or {}
     missing = [k for k in ("ministry_reference", "approved_on", "approved_by") if not approval.get(k)]
@@ -185,6 +200,7 @@ def production_problems(cfg: MappingConfig, by: str, approved_by: str | None) ->
 
 
 def used_versions(route_id=None) -> set[str]:
+    """Every version label activated on the default mapping or a route, including entries trimmed from history."""
     versions = (
         GatewayState.objects.filter(key=_scope_key(VERSION_KEY, route_id)).values_list("value", flat=True).first() or []
     )
@@ -224,6 +240,7 @@ def activate(path: str | Path, *, by: str, approved_by: str | None = None, auto:
 
 
 def store_snapshot(cfg, yaml_bytes, csvs):
+    """Store the YAML, CSV and reference-tree content as an immutable snapshot; an existing one is kept as it is."""
     snapshot = {
         "hash": cfg.hash,
         "version": cfg.version,
@@ -237,6 +254,16 @@ def store_snapshot(cfg, yaml_bytes, csvs):
 
 
 def activate_prepared(cfg, yaml_bytes, csvs, *, by, approved_by=None, auto=False, expected_base=None, route_id=None):
+    """Make an already validated mapping active: store its snapshot, move the pointer, record history, audit.
+
+    A route activation must be explicit and use reference lists from the route's own source, and a REST
+    mapping needs a REST route. In production the gate in `production_problems` applies. The pointer row
+    is locked for the whole change, so activations are serialised. With `expected_base` (the workbench),
+    the active hash must still be the draft's base and the version label must not have been activated
+    there before. An auto-activation never replaces a mapping that is already active.
+
+    Returns {"hash", "version", "changed", "diff"}.
+    """
     if route_id is not None:
         from primero.models import Route
 
@@ -339,6 +366,7 @@ def rollback(*, by: str, to: str | None = None, route_id=None) -> dict:
 
 
 def format_entry(entry: dict) -> str:
+    """One history entry as a line for `primero_mapping history`."""
     at = entry.get("at", "")
     with contextlib.suppress(ValueError):
         at = datetime.fromisoformat(at).strftime("%Y-%m-%d %H:%M:%S")

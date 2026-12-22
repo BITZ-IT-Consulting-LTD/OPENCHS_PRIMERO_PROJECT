@@ -43,6 +43,10 @@ SECTIONS = {
 
 
 def selected_route(value):
+    """The configured (non-legacy) route whose id is the form value, or None for an empty value.
+
+    Any other value raises MappingConfigError.
+    """
     if not value:
         return None
     if not (value.isascii() and value.isdecimal() and len(value) < 19):
@@ -55,6 +59,7 @@ def selected_route(value):
 
 @require_http_methods(["GET", "POST"])
 def index(request):
+    """Drafts and routes; a POST (with `add_mappingdraft`) starts a draft for the default mapping or a route."""
     if not request.user.has_perm("primero.view_mappingdraft"):
         raise PermissionDenied
     if request.method == "POST":
@@ -81,6 +86,11 @@ def index(request):
 
 @require_http_methods(["GET", "POST"])
 def detail(request, pk):
+    """Draft page: value tables, fields, suggestions, samples, dry-run preview and the diff against the active mapping.
+
+    A POST applies one workbench action. Discovering a Primero schema is allowed only to the draft's editor,
+    with the change permission, while the draft is still a draft. The response is never cached.
+    """
     user = request.user
     if not user.has_perm("primero.view_mappingdraft"):
         raise PermissionDenied
@@ -203,6 +213,7 @@ def detail(request, pk):
 
 @require_http_methods(["GET"])
 def export(request):
+    """Download the active mapping of the default mapping or the chosen route as YAML."""
     if not request.user.has_perm("primero.view_mappingdraft"):
         raise PermissionDenied
     try:
@@ -218,6 +229,7 @@ def export(request):
 
 @require_http_methods(["POST"])
 def rollback(request):
+    """Make an earlier activated snapshot active again for the default mapping or a route (approve permission)."""
     if not request.user.has_perm("primero.approve_mappingdraft"):
         raise PermissionDenied
     to = request.POST.get("hash", "")
@@ -233,6 +245,7 @@ def rollback(request):
 
 @require_http_methods(["GET", "POST"])
 def draft_api(request, pk):
+    """JSON form of the draft page: GET reports the draft state; POST applies one action given as string form values."""
     # Django admin's wrapper enforces staff, active account and CSRF.
     user = request.user
     if not user.has_perm("primero.view_mappingdraft"):

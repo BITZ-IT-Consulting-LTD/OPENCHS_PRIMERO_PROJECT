@@ -27,6 +27,13 @@ class ApiClient:
 
 
 class ClientKeyAuthentication(authentication.BaseAuthentication):
+    """`Authorization: Bearer <client key>`, checked against the stored hash, then status and source IP (section 6.1).
+
+    A malformed, unknown or revoked key is 401. A valid key that is inactive, or used from an
+    address outside its allow list (when one is set), is 403. Every failure is audited and counted
+    by source.
+    """
+
     keyword = "Bearer"
 
     def authenticate(self, request):

@@ -1,7 +1,8 @@
-"""Intake of Create Referral requests (System Design Document, section 8.2).
+"""Intake of Create Referral, Send Update and consent decisions (System Design Document, sections 6.3, 8.2).
 
-The request is mapped and validated synchronously, so OPENCHS learns about every
-problem at once. Accepted work is persisted with its encrypted payload in one
+Each request is checked and mapped synchronously. Structural problems (a missing or
+wrongly typed field) are reported first; once the structure is valid, every field problem
+is reported at once. Accepted work is persisted with its encrypted payload in one
 transaction and delivered later by the worker.
 """
 
@@ -52,16 +53,20 @@ log = logging.getLogger("primero.submission")
 
 @dataclass(frozen=True)
 class SubmissionResult:
+    """The response body and HTTP status of an intake request: 202 when newly accepted, otherwise 200."""
+
     body: dict
     http_status: int
 
 
 def fingerprint(body: dict) -> str:
+    """SHA-256 of the canonical JSON of a request, used to detect a reused idempotency key."""
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 def active_mapping() -> MappingConfig:
+    """The active global mapping, or 503 `not_ready` when none can be loaded."""
     try:
         return get_mapping()
     except (MappingConfigError, OSError):
@@ -94,15 +99,18 @@ def check_create(body: dict, client=None, *, expected_profile=None) -> tuple[Map
 
 
 def is_rest(route) -> bool:
+    """Whether the route delivers to a REST destination."""
     return route is not None and route.destination.connector_type == "rest"
 
 
 def confirm_profile(route, expected_profile):
+    """Answer 503 `not_ready` when the route's envelope profile is not the one the request was validated against."""
     if expected_profile is not None and checked_profile(route) != expected_profile:
         raise ApiError(503, "not_ready")
 
 
 def prepare_create(body, cfg, referral_ref, *, route=None, trace=False):
+    """Map and check a create request under the route's consent rules; nothing is stored or sent."""
     profile = checked_profile(route)
     issues = create_issues(
         body["referral"].get("consent"),
@@ -113,6 +121,7 @@ def prepare_create(body, cfg, referral_ref, *, route=None, trace=False):
 
 
 def prepare_update(body, cfg, *, route=None, trace=False):
+    """Map and check an update request under the route's consent rules; nothing is stored or sent."""
     profile = checked_profile(route)
     issues = update_issues(body.get("consent"), allow_vital_interests=profile.allow_vital_interests)
     return build_update(body, cfg, trace=trace, rest=is_rest(route), safeguarding=issues)
@@ -176,6 +185,15 @@ def _refuse_second_referral(client: ClientCredential, case_id: str, referral_id:
 def submit_create_referral(
     client: ClientCredential, idempotency_key: str, body: dict, *, expected_profile=None
 ) -> SubmissionResult:
+    """Accept a Create Referral and queue it for the worker (sections 6.3, 8.2); nothing is sent here.
+
+    A resend with the same idempotency key and body replays the stored result, and a different body under
+    that key is 422. A concurrent duplicate that loses the race gets the winner's result. Only one live
+    referral per OPENCHS case is allowed (409), and an OPENCHS referral ID already submitted is 409. A
+    referral whose creates were all cancelled is reused with the same reference and case UUID. The payload
+    is stored encrypted and bound to its operation and case, and the referral, operation and audit events
+    are written in one transaction.
+    """
     referral_in = body["referral"]
     explicit_route = choose_route(client, referral_in)
     scope = explicit_route.pk if explicit_route else 0
@@ -429,6 +447,7 @@ def submit_update(client: ClientCredential, referral_ref: str, idempotency_key: 
 
 
 def has_vital_interests_override(referral: Referral) -> bool:
+    """Whether the referral rests on vital interests with a named supervisor, on a route that allows it."""
     if referral.lawful_basis != "vital_interests" or not referral.consent_authorised_by.strip():
         return False
     return checked_profile(referral.route).allow_vital_interests

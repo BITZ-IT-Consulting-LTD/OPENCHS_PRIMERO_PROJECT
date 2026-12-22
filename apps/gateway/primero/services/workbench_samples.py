@@ -20,6 +20,8 @@ SAMPLE_LIFETIME = timedelta(days=1)
 
 
 class SampleEnvelopeError(MappingConfigError):
+    """A sample that is valid JSON but fails the operation envelope; keeps the payload and the field issues."""
+
     def __init__(self, payload, issues):
         super().__init__(["The sample does not match the operation envelope."])
         self.payload = payload
@@ -27,6 +29,11 @@ class SampleEnvelopeError(MappingConfigError):
 
 
 def parse_sample(raw, kind, *, source_routing=False, profile=None):
+    """Parse a synthetic create or update sample and validate it against the operation envelope.
+
+    Refuses a sample over the upload size or nesting depth limit, invalid UTF-8 JSON, or NaN and Infinity.
+    Returns the payload and the validated data.
+    """
     if kind not in OPERATIONS:
         raise MappingConfigError(["Choose create or update."])
     if (
@@ -46,10 +53,15 @@ def parse_sample(raw, kind, *, source_routing=False, profile=None):
 
 
 def reject_constant(_):
+    """Refuse NaN and Infinity while parsing JSON."""
     raise ValueError("Non-finite number")
 
 
 def save_sample(draft, kind, raw):
+    """Validate a sample and store it encrypted, replacing the draft's sample of the same kind; it expires in a day.
+
+    The draft and kind are sealed inside the ciphertext, so a row moved to another draft cannot be read.
+    """
     payload, _ = parse_sample(
         raw,
         kind,
@@ -65,6 +77,7 @@ def save_sample(draft, kind, raw):
 
 
 def read_sample(sample):
+    """Decrypt a stored sample, refusing one whose sealed draft or kind does not match its row."""
     try:
         data = cipher().decrypt(sample.ciphertext, sample.key_id)
         if data["draft"] != sample.draft_id or data["kind"] != sample.kind:
@@ -105,6 +118,7 @@ def flatten(payload):
 
 
 def sample_paths(draft):
+    """Map each path in the draft's unexpired samples to the set of JSON types seen at it."""
     paths = {}
     for sample in draft.samples.filter(expires_at__gt=timezone.now()).order_by("kind"):
         for path, kind in flatten(read_sample(sample)).items():

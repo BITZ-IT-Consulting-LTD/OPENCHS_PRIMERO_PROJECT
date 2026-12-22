@@ -37,6 +37,7 @@ log = logging.getLogger("primero.callbacks")
 
 
 def alert_key(client_id) -> str:
+    """Alert key for one client's failing callbacks, so each client's alert is raised and resolved on its own."""
     return f"callback_failed:{client_id}"
 
 

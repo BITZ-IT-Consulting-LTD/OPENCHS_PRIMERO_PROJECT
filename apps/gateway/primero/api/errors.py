@@ -60,6 +60,7 @@ _DRF_CODES = {
 
 
 def error_response(request, http_status: int, code: str, fields=None, headers=None) -> Response:
+    """The error envelope for a documented code, with its fixed message and the request ID."""
     body = {"code": code, "message": MESSAGES.get(code, code), "request_id": getattr(request, "request_id", None)}
     if fields:
         body["fields"] = fields
@@ -67,6 +68,12 @@ def error_response(request, http_status: int, code: str, fields=None, headers=No
 
 
 def exception_handler(exc, context):
+    """DRF exception handler: every API error leaves in the error envelope, never with submitted values.
+
+    Validation errors become 422 `validation_failed` with field paths and codes only; any other DRF
+    error keeps its status, is given its documented code (`server_error` when none fits) and keeps
+    only the `WWW-Authenticate` and `Retry-After` headers.
+    """
     request = context.get("request")
     if isinstance(exc, ApiError):
         return error_response(request, exc.status_code, exc.error_code, exc.fields)

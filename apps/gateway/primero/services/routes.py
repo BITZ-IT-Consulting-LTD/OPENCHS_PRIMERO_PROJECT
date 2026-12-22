@@ -14,6 +14,10 @@ from .envelope import wire_profile
 
 
 def legacy_route(source, code: str) -> Route:
+    """The legacy route for a source and service code, created on first use on the legacy Primero destination.
+
+    Answers 503 `not_ready` when the route or destination is disabled, or the route is not legacy or not on it.
+    """
     destination, _ = Destination.objects.get_or_create(
         code=LEGACY_DESTINATION,
         defaults={
@@ -34,6 +38,10 @@ def legacy_route(source, code: str) -> Route:
 
 
 def require_source_contract(source):
+    """Refuse a source (403) whose contract version or environment does not match this gateway.
+
+    A refusal raises a `source_configuration` alert; a source that passes clears it.
+    """
     alert = f"source_configuration:{source.pk}"
     if source.contract_version != 1 or (source.environment and source.environment != settings.PRIMERO["ENVIRONMENT"]):
         raise_alert("source_configuration", alert)
@@ -42,6 +50,10 @@ def require_source_contract(source):
 
 
 def route_envelope(source, envelope):
+    """The envelope profile an inbound request is validated against.
+
+    With source routing on, the profile of the route named by the envelope; otherwise the OPENCHS profile.
+    """
     if not source or not source.routing_enabled or not isinstance(envelope, dict):
         return wire_profile(None)
     code = envelope.get("route_code") or envelope.get("service_code")
@@ -52,6 +64,10 @@ def route_envelope(source, envelope):
 
 
 def checked_profile(route):
+    """The route's envelope profile, or 503 `not_ready` with an alert when it is invalid.
+
+    A Primero route whose profile does not require consent counts as invalid.
+    """
     try:
         profile = wire_profile(route)
         if route and route.destination.connector_type == "primero" and not profile.consent_required:
@@ -63,6 +79,10 @@ def checked_profile(route):
 
 
 def choose_route(source, envelope):
+    """The configured route named by the route code (else the service code), or None without source routing.
+
+    An explicit route code without source routing, or no matching route, is refused as 422 `service_inactive`.
+    """
     explicit = envelope.get("route_code")
     code = explicit or envelope["service_code"]
     if not source.routing_enabled:
@@ -77,6 +97,13 @@ def choose_route(source, envelope):
 
 
 def require_route(route, operation, *, locked=False):
+    """Check that a route may carry this operation now, and return it.
+
+    With `locked`, the destination and route rows are locked (as a connection approval does) and the request
+    is refused with 503 `not_ready` if either changed since it was read. The route must be enabled, on an
+    enabled destination in this environment, approved, have a data-sharing reference and allow the
+    operation; otherwise 422 `service_inactive`.
+    """
     if locked:
         # Take the same destination lock that a connection approval takes.
         destination = Destination.objects.select_for_update().get(pk=route.destination_id)
@@ -105,6 +132,7 @@ def require_route(route, operation, *, locked=False):
 
 
 def route_mapping(route):
+    """The route's active mapping, or 503 `not_ready` with an alert when it cannot be loaded."""
     alert = f"route_mapping:{route.pk}"
     try:
         mapping = activation.active_mapping(route.pk)
@@ -116,6 +144,10 @@ def route_mapping(route):
 
 
 def route_connector(route):
+    """The connector for a route: the default Primero connector without a route, else one for its destination.
+
+    A destination without a ready connection answers 503 `not_ready`.
+    """
     if route is None:
         return connector_for()
     from .connection_config import ready_connection

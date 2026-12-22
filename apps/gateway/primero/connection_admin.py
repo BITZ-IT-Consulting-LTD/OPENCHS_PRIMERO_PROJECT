@@ -15,6 +15,12 @@ from .services.openchs_reference import test_reference_connection
 
 
 class ConnectionProposalForm(forms.ModelForm):
+    """Proposal of a destination, route or reference-connection change, validated before it is saved.
+
+    A REST destination proposal may attach a request schema file. A rejected submission clears the
+    proposal text, so a pasted secret is never shown back.
+    """
+
     schema_file = forms.FileField(
         required=False,
         label="REST schema file",
@@ -83,6 +89,12 @@ class ConnectionProposalForm(forms.ModelForm):
 
 @admin.register(ConfigChange)
 class ConfigChangeAdmin(admin.ModelAdmin):
+    """Connection proposals: staff with the add permission propose, a holder of `approve_configchange` approves.
+
+    A saved proposal cannot be changed or deleted. In production the proposer cannot approve their own
+    change (`connection_config.approve`).
+    """
+
     form = ConnectionProposalForm
     readonly_fields = ("credential_state",)
     list_display = ("id", "kind", "created_by", "created_at", "approved_by", "approved_at")
@@ -90,6 +102,7 @@ class ConfigChangeAdmin(admin.ModelAdmin):
 
     @admin.display(description="Credential environment")
     def credential_state(self, obj):
+        """Whether each credential environment variable named in the proposal is set; never the values."""
         proposal = obj.proposed.get("connection", {}) if obj else {}
         if not isinstance(proposal, dict):
             return "None"
@@ -106,6 +119,7 @@ class ConfigChangeAdmin(admin.ModelAdmin):
         return False
 
     def save_model(self, request, obj, form, change):
+        """Record the proposer and the base fingerprint, then audit the proposal."""
         obj.created_by = request.user
         obj.base_hash = form.base_hash
         super().save_model(request, obj, form, change)
@@ -123,6 +137,8 @@ class ConfigChangeAdmin(admin.ModelAdmin):
 
 
 class ReadOnlyAdmin(admin.ModelAdmin):
+    """Admin that allows viewing only: no add, change or delete."""
+
     def has_add_permission(self, request):
         return False
 
@@ -134,10 +150,13 @@ class ReadOnlyAdmin(admin.ModelAdmin):
 
 
 class ConnectionStatusAdmin(ReadOnlyAdmin):
+    """Read-only connection list with credential status and a connection test action."""
+
     readonly_fields = ("credential_state",)
     actions = ("test_connections",)
 
     def has_connection_test_permission(self, request):
+        """Testing a connection needs view access and either the operators group or the approve permission."""
         from .admin import is_operator
 
         return self.has_view_permission(request) and (
@@ -150,6 +169,7 @@ class ConnectionStatusAdmin(ReadOnlyAdmin):
 
     @admin.action(permissions=["connection_test"], description="Test connection")
     def test_connections(self, request, queryset):
+        """Test each selected connection; a failure is reported without the error or the server's response."""
         for connection in queryset:
             try:
                 self.check_connection(connection)
@@ -162,6 +182,8 @@ class ConnectionStatusAdmin(ReadOnlyAdmin):
 
 @admin.register(Destination)
 class DestinationAdmin(ConnectionStatusAdmin):
+    """Destinations, with credential status and a connection test."""
+
     list_display = ("name", "code", "connector_type", "environment", "enabled", "credential_state")
 
     @staticmethod
@@ -182,6 +204,8 @@ class DestinationAdmin(ConnectionStatusAdmin):
 
 @admin.register(ReferenceConnection)
 class ReferenceConnectionAdmin(ConnectionStatusAdmin):
+    """Scheduled reference-vocabulary imports, with credential status and a connection test."""
+
     list_display = ("name", "source", "reference_format", "enabled", "credential_state")
 
     @staticmethod
@@ -197,6 +221,8 @@ class ReferenceConnectionAdmin(ConnectionStatusAdmin):
 
 @admin.register(Route)
 class RouteAdmin(ReadOnlyAdmin):
+    """Approved routes from a source to a destination; read-only."""
+
     list_display = ("code", "source", "destination", "envelope", "enabled", "approved_by")
 
     @admin.display(description="Envelope profile")

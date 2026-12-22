@@ -33,15 +33,18 @@ NOTIFY_AFTER = {"circuit_open": "CIRCUIT_ALERT_MINUTES"}
 
 
 def channels_configured() -> bool:
+    """True when at least one channel (e-mail or webhook) is configured."""
     cfg = settings.PRIMERO
     return bool(cfg["ALERT_EMAILS"] or cfg["ALERT_WEBHOOK_URL"])
 
 
 def environment_name() -> str:
+    """Environment label for alert messages; `gateway` when none is configured."""
     return settings.PRIMERO["ALERT_ENVIRONMENT"] or "gateway"
 
 
 def admin_link() -> str:
+    """Link to the alert list in the admin, or an empty string when no admin URL is configured."""
     base = settings.PRIMERO["ALERT_ADMIN_URL"]
     if not base:
         return ""
@@ -52,6 +55,7 @@ def admin_link() -> str:
 
 
 def message_data(alert: Alert) -> dict:
+    """The alert message fields: kind, key, counts, time, environment and admin link only."""
     return {
         "kind": alert.kind,
         "dedup_key": alert.dedup_key,
@@ -63,6 +67,7 @@ def message_data(alert: Alert) -> dict:
 
 
 def format_text(data: dict) -> tuple[str, str]:
+    """E-mail subject and plain-text body for an alert message."""
     subject = f"[{data['environment']}] Alert: {data['kind']}"
     lines = [
         f"Alert: {data['kind']}",

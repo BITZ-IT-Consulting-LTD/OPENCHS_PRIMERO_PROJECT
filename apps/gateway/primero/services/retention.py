@@ -7,7 +7,8 @@ Purge:
   (`allow_purge`, run as the `gateway_maint` role where it exists) with a `purge_checkpoint`
   event that holds the hash of the last purged row, so the remaining chain still verifies;
 - optionally (explicit opt-in) the held payload of work still undelivered after N days.
-  The operation is then marked `failed` (never silently dropped) and audited.
+  The operation is then marked `failed` (never silently dropped) and audited;
+- expired workbench samples.
 
 Never reads or prints case content. Counts only.
 """
@@ -30,6 +31,10 @@ PAYLOAD_PURGE_STATUSES = tuple(s for s in UNDELIVERED_STATUSES if s != Operation
 
 
 def purge(*, actor: str, retention_days: int, undelivered_payload_days: int = 0, dry_run: bool = False) -> dict:
+    """Purge as the module docstring describes, plus expired workbench samples, in one transaction.
+
+    Returns counts. A dry run deletes nothing and reports referrals as 0, since those depend on the delete.
+    """
     now = timezone.now()
     cutoff = now - timedelta(days=retention_days)
     counts = {"payloads": 0, "operations": 0, "referrals": 0, "audit_events": 0}
@@ -103,7 +108,7 @@ def purge(*, actor: str, retention_days: int, undelivered_payload_days: int = 0,
 
 
 def rotate_keys(*, actor: str, dry_run: bool = False) -> dict:
-    """Re-encrypt every held payload and every client callback secret with the current (first) key."""
+    """Re-encrypt every held payload, client callback secret and workbench sample with the current (first) key."""
     c = cipher()
     rotated = skipped = secrets = samples = 0
     with transaction.atomic():

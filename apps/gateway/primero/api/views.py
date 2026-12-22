@@ -86,6 +86,8 @@ class ServicesView(APIView):
 
 
 class ReferralsView(APIView):
+    """POST /referrals: validate and queue a new referral under an `Idempotency-Key` (section 6.3)."""
+
     def post(self, request):
         key = idempotency_key(request)
         source = request.user.credential
@@ -126,6 +128,8 @@ class ValidateReferralView(APIView):
 
 
 class UpdatesView(APIView):
+    """POST /referrals/{ref}/updates: validate and queue an update to a referred case (section 6.3)."""
+
     def post(self, request, referral_ref):
         key = idempotency_key(request)
         serializer = SendUpdateSerializer(data=request.data)
@@ -135,6 +139,8 @@ class UpdatesView(APIView):
 
 
 class ConsentView(APIView):
+    """POST /referrals/{ref}/consent: record a consent decision made after the referral (section 6.3)."""
+
     def post(self, request, referral_ref):
         key = idempotency_key(request)
         serializer = ConsentDecisionSerializer(data=request.data)
@@ -144,6 +150,8 @@ class ConsentView(APIView):
 
 
 class ReferralDetailView(APIView):
+    """GET /referrals/{ref}: one of this client's referrals with its latest operations, on the status budget."""
+
     throttle_classes = [StatusRateThrottle]
 
     def get(self, request, referral_ref):
@@ -151,6 +159,8 @@ class ReferralDetailView(APIView):
 
 
 class OperationDetailView(APIView):
+    """GET /operations/{id}: one of this client's operations, on the status budget."""
+
     throttle_classes = [StatusRateThrottle]
 
     def get(self, request, operation_id):
@@ -158,7 +168,7 @@ class OperationDetailView(APIView):
 
 
 class OperationListView(APIView):
-    """GET /operations?changed_since=<cursor>&limit=<n>: this client's status changes, oldest first (6.4)."""
+    """GET /operations?changed_since=<cursor>&limit=<n>: this client's status changes, oldest first (6.3)."""
 
     throttle_classes = [StatusRateThrottle]
 
@@ -169,6 +179,7 @@ class OperationListView(APIView):
 
 
 def idempotency_key(request) -> str:
+    """The `Idempotency-Key` header; 400 `malformed_request` when it is missing or malformed."""
     key = request.headers.get("Idempotency-Key", "")
     if not key:
         raise ApiError(400, "malformed_request", [{"path": "Idempotency-Key", "code": "required"}])

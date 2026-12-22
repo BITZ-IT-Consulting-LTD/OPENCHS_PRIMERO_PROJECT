@@ -40,19 +40,24 @@ _NOT_COMPARED = frozenset({"id", "module_id", "unique_id", "_destroy"})
 
 
 def case_create_body(case_uuid, data):
+    """The create body, with the gateway's case UUID as a lowercase `id` (Primero refuses upper case)."""
     return {"data": {**data, "id": str(case_uuid).lower()}}
 
 
 def referral_create_body(data):
+    """The referral body with only the parameters Primero permits; it would drop others silently."""
     return {"data": {key: value for key, value in data.items() if key in REFERRAL_PARAMS}}
 
 
 class CreateResult(enum.Enum):
+    """Outcome of `create_case`: CREATED, or EXISTS when Primero answered 409."""
+
     CREATED = "created"
     EXISTS = "exists"
 
 
 def is_primero_uuid(value) -> bool:
+    """Whether `value` is a lowercase-hex UUID string, the only form Primero accepts for ids."""
     return isinstance(value, str) and bool(_UUID_RE.match(value))
 
 
@@ -147,6 +152,12 @@ def unsaved_fields(sent: dict, saved: dict | None) -> list[str]:
 
 
 class PrimeroClient:
+    """Primero API v2 calls used by the gateway (sections 7.2 and 8.8).
+
+    Plain data in and out. The authenticator adds credentials to each request; a 401 leads to at most one
+    fresh login, and only in modes where it can mean an expired session or token.
+    """
+
     def __init__(
         self,
         http: PrimeroHttp,
@@ -161,6 +172,7 @@ class PrimeroClient:
 
     @classmethod
     def from_settings(cls) -> "PrimeroClient":
+        """Build the client for the instance configured in settings.PRIMERO."""
         conf = settings.PRIMERO
         http = PrimeroHttp(
             HttpConfig(
@@ -256,13 +268,16 @@ class PrimeroClient:
     # -- configuration -----------------------------------------------------------
 
     def get_forms(self) -> list[dict]:
+        """The module's case forms with every field; not paginated upstream, so one call returns them all."""
         params = {"record_type": "case", "module_id": self.module_id}
         return _data(self._request("GET", "forms", params=params)) or []
 
     def get_lookups(self) -> list[dict]:
+        """Every lookup with its values, read page by page."""
         return self._paged("lookups")
 
     def get_locations(self) -> list[dict]:
+        """Every location, disabled ones included, read page by page."""
         return self._paged("locations")
 
     def get_referral_recipients(self) -> list[dict]:

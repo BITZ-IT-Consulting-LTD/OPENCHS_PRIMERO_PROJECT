@@ -121,6 +121,7 @@ def record_client_auth_failure(prefix: str | None, reason: str, source: str | No
 
 @receiver(user_login_failed)
 def admin_login_failed(sender, credentials=None, request=None, **kwargs):
+    """Audit and count a failed admin login, and add it to the lockout counters (`admin_lockout`)."""
     from primero import admin_lockout
 
     username = str((credentials or {}).get("username", ""))[:150] or "unknown"

@@ -40,6 +40,11 @@ DOTTED_FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\
 
 @dataclass(frozen=True)
 class RestConfig(OutboundAuthConfig):
+    """Approved settings of one REST destination (section 8, Destination connectors).
+
+    Request paths may use `{remote_id}`; credentials and client TLS files are environment variable names.
+    """
+
     base_url: str
     create_path: str
     update_path: str = ""
@@ -63,6 +68,7 @@ class RestConfig(OutboundAuthConfig):
     request_schema: dict = field(default_factory=dict)
 
     def validate(self, *, resolve=False):
+        """Refuse (ValueError or UnsafeTarget) an unsafe or inconsistent configuration; `resolve` checks DNS too."""
         validate_origin(self.base_url, resolve=resolve)
         endpoint_policy()
         if self.request_schema != {}:
@@ -119,13 +125,22 @@ class RestConfig(OutboundAuthConfig):
             raise ValueError("Conflict codes must be distinct HTTP client errors.")
 
     def credential_names(self):
+        """Every variable name this destination reads: authentication, then the client TLS pair."""
         return self.auth_env_names() + certificate_names(self.client_cert_env, self.client_key_env)
 
     def missing_secrets(self):
+        """The variable names this destination needs that are unset."""
         return missing_env(self.credential_names())
 
 
 class RestConnector:
+    """Single-step REST delivery: one `send` per Create Referral or Send Update.
+
+    A create carries a deterministic record ID in `id_field`, and every write carries the operation ID
+    in the idempotency header. An uncertain write is reconciled with a GET on `reconcile_path` before
+    anything is sent again.
+    """
+
     capabilities = frozenset({"create_referral", "send_update", "reconcile", "verify"})
 
     def __init__(self, config, route_key, session=None):
@@ -136,18 +151,27 @@ class RestConnector:
         self._credentials = OutboundAuth(config, self._token_request)
 
     def steps(self, operation_type):
+        """`send` for Create Referral, and for Send Update only when an update path is configured."""
         if operation_type == OperationType.CREATE_REFERRAL:
             return (STEP,)
         return (STEP,) if operation_type == OperationType.SEND_UPDATE and self.config.update_path else ()
 
     def remote_id(self, source_name, source_record_id):
+        """A UUID derived from the route and the source record, stable across replays."""
         name = json.dumps([self.route_key, source_name, source_record_id], separators=(",", ":"))
         return uuid.uuid5(uuid_namespace(), name)
 
     def create_body(self, data, remote):
+        """The create body with the remote record ID in `id_field`."""
         return {**data, self.config.id_field: str(remote)}
 
     def run_step(self, step, payload, state):
+        """Send the create or update, then advance to done.
+
+        A body that writes a protected or never-send target goes to needs_action. A fill-only update
+        (`complete_partial_only`) reads the record first and drops targets that already hold a value. A 2xx
+        answer naming another record ID is uncertain.
+        """
         op = state.operation
         if step != STEP or not self.steps(op.type):
             raise NeedsAction(NeedsActionCode.VALIDATION, "unsupported_rest_operation")
@@ -183,6 +207,12 @@ class RestConnector:
         state.advance(Step.DONE, LinkageState.REFERRED if creating else None)
 
     def reconcile(self, step, payload, state):
+        """Decide from a read whether the uncertain write took effect (section 8.7).
+
+        Without a reconciliation path nothing can be decided: needs_action. A missing record lets a create be
+        sent again but holds an update for an operator, and a record with another ID is a UUID conflict. An
+        update counts as applied only when the record shows the sent values.
+        """
         if not self.config.reconcile_path:
             raise NeedsAction(NeedsActionCode.RECONCILE_AMBIGUOUS, "rest_lookup_unavailable")
         op = state.operation
@@ -228,20 +258,28 @@ class RestConnector:
         return self._request("GET", self.config.reconcile_path.replace("{remote_id}", str(remote)))
 
     def discover(self, module_id):
+        """The schema from the approved request contract, built offline; REST has no recipient list."""
         return RestSchema(self.config.request_schema, self.config.id_field), None
 
     def check_drift(self, mapping):
+        """An empty report: the schema comes from the approved configuration, not from the destination."""
         from primero.mapping.drift import DriftReport
 
         return DriftReport()
 
     def verify(self, payload, state):
+        """Read the record back; FieldsNotSaved unless it shows every value in `payload`. Needs a read path."""
         if self.config.reconcile_path:
             response = state.call(lambda: self._readback(state.operation.referral.primero_case_uuid))
             if not self._matches_fields(response, payload):
                 raise errors.FieldsNotSaved(sorted(payload))
 
     def read_progress(self, target, mapping):
+        """Map the value at `status_json_path` through `status_map` (section 8.12).
+
+        An unknown value becomes the unmapped status. Without a status path, or when the record is missing,
+        `case_found` is False.
+        """
         if not self.config.status_path:
             return Progress(case_found=False)
         path = self.config.status_path.replace("{remote_id}", str(target.remote_id))
@@ -254,6 +292,7 @@ class RestConnector:
         return Progress(business_status=status)
 
     def health(self):
+        """GET the health path (or `/`); any answer other than 2xx raises."""
         self._request("GET", self.config.health_path or "/")
 
     def _token_request(self, url, **kwargs):
@@ -284,6 +323,11 @@ class RestConnector:
                 retried = True
 
     def _send(self, method, url, *, headers, auth, data, write=False, destination=False):
+        """Send one request: redirects refused, response capped at MAX_RESPONSE bytes, parsed as JSON.
+
+        A connect timeout means nothing was sent. Any other failure, or an unreadable response, is uncertain
+        on a write and retryable on a read.
+        """
         cfg = self.config
         cert = certificate_pair(cfg.client_cert_env, cfg.client_key_env) if destination else None
         try:
@@ -315,6 +359,11 @@ class RestConnector:
             raise error("destination_response_unreadable") from None
 
     def _check_status(self, status, retry_after, *, write):
+        """Raise the ConnectorError for a status outside the accepted codes.
+
+        401 is an auth error and 429 rate limiting. A 5xx is uncertain on a write and retryable on a read,
+        and the configured conflict codes apply to writes only. Anything else is permanent.
+        """
         if status in (self.config.success_codes if write else range(200, 300)):
             return
         error = errors.PermanentError

@@ -64,6 +64,12 @@ def _connection(kind, data, *, resolve):
 
 
 def destination_values(data, *, resolve=False):
+    """Validate a proposed destination and return it unchanged.
+
+    The code must be a slug other than the legacy destination's, the environment this gateway's, and the
+    connection valid for the connector type, with timeouts that fit in one worker lease. An enabled
+    destination needs its credential variables set.
+    """
     if not isinstance(data, dict) or data.keys() != DEST_FIELDS:
         raise ValidationError("Supply code, name, connector type, environment, enabled and connection.")
     if not _slug(data["code"]) or data["code"] == LEGACY_DESTINATION or not _plain(data["name"], 100):
@@ -83,6 +89,13 @@ def destination_values(data, *, resolve=False):
 
 
 def route_values(data, *, lock=False):
+    """Validate a proposed route and return the values to store, with source and destination resolved.
+
+    The source must be active and the destination configured, not legacy, and enabled if the route is. A
+    proposal without an envelope profile keeps the route's current one. A Primero route must require consent,
+    and a REST route can carry updates only when its destination has an update path. With `lock`, the
+    destination row is locked.
+    """
     if not isinstance(data, dict) or not ROUTE_FIELDS <= data.keys() <= ROUTE_FIELDS | {"envelope_profile"}:
         raise ValidationError("Supply source, code, destination, enabled, operation types and data-sharing reference.")
     if not _plain(data["code"], 64) or not _plain(data["source"], 100) or not _slug(data["destination"]):
@@ -135,6 +148,11 @@ def route_values(data, *, lock=False):
 
 
 def reference_values(data, *, resolve=False):
+    """Validate a proposed reference connection and return the values to store.
+
+    The source must be active and not revoked. Omitted format, fetch settings and roots keep the approved
+    ones. An enabled connection needs its credential variables set.
+    """
     optional = {"reference_format", "fetch_config", "root", "roots"}
     if not isinstance(data, dict) or not REFERENCE_FIELDS <= data.keys() <= REFERENCE_FIELDS | optional:
         raise ValidationError("Supply source, name, HTTPS URL, root, refresh interval, enabled and connection.")
@@ -218,6 +236,10 @@ def _base(kind, data):
 
 
 def reject_inline_credentials(data):
+    """Refuse a proposal that contains the value of a bound outbound credential, in any key or value.
+
+    A secret of eight or more characters is also refused when it appears inside a longer string.
+    """
     values = {os.environ.get(name) for _, name in settings.GATEWAY_OUTBOUND_CREDENTIAL_BINDINGS} - {None, ""}
     if not values:
         return
@@ -236,6 +258,7 @@ def reject_inline_credentials(data):
 
 
 def prepare(change):
+    """Validate a proposed change and record a hash of the live configuration it was based on."""
     reject_inline_credentials(change.proposed)
     if change.kind == ConfigChange.Kind.DESTINATION:
         destination_values(change.proposed, resolve=True)
@@ -250,6 +273,14 @@ def prepare(change):
 
 @transaction.atomic
 def approve(change_id, user):
+    """Apply a proposed configuration change as the approving user, once.
+
+    Approvals are serialised by a lock; approving again returns the change as it is. In production the
+    proposer cannot approve their own change. The change is refused if the live configuration moved since it
+    was proposed, if it would point an existing destination with referrals at another endpoint or connector,
+    if it changes a connection while that destination has operations not yet delivered or cancelled, or if
+    it moves an existing route to another destination. Every approval is audited.
+    """
     if not user.has_perm("primero.approve_configchange"):
         raise PermissionDenied
     # Serialize approvals, including concurrent creates where no destination row exists yet.
@@ -323,6 +354,7 @@ def approve(change_id, user):
 
 
 def record_change(change, user, action):
+    """Audit an operator's action on a configuration change: kind, action and change ID, never the values."""
     record(
         "connection_config",
         "operator",
@@ -332,10 +364,12 @@ def record_change(change, user, action):
 
 
 def configured_destination(destination):
+    """The validated connection configuration of a stored destination, without resolving its host."""
     return _connection(destination.connector_type, destination.connection, resolve=False)
 
 
 def destination_credential_status(destination):
+    """Whether each of a destination's credential variables is set, by name; values are never returned."""
     try:
         return env_status(configured_destination(destination).credential_names())
     except ValidationError:
@@ -344,6 +378,10 @@ def destination_credential_status(destination):
 
 
 def ready_connection(destination):
+    """The destination's validated connection, or None when it is invalid or a secret is missing.
+
+    A failure raises a `destination_configuration` alert for the destination; success clears it.
+    """
     alert = destination_key("destination_configuration", destination.pk)
     try:
         config = configured_destination(destination)

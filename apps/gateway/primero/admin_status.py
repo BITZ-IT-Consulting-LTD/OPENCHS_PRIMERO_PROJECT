@@ -56,6 +56,10 @@ SHOWN_SETTINGS = (
 
 @require_http_methods(["GET", "POST"])
 def status_view(request):
+    """Configuration status page (section 12.4); viewers may read it.
+
+    Only operators may post the actions: the connection test and the drift check.
+    """
     if not can_view(request.user):
         raise PermissionDenied
     if request.method == "POST" and not is_operator(request.user):

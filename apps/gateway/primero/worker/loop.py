@@ -45,6 +45,8 @@ def _nothing_active(exc) -> bool:
 
 
 class Worker:
+    """One delivery worker process: claims due operations for every enabled destination and runs them."""
+
     def __init__(self, poll_seconds=None, client: PrimeroClient | None = None, *, connector: Connector | None = None):
         self.worker_id = f"{socket.gethostname()}-{uuid.uuid4().hex[:8]}"
         self.poll_seconds = poll_seconds or settings.PRIMERO["WORKER_POLL_SECONDS"]
@@ -56,10 +58,12 @@ class Worker:
         self._configured_connectors = {}
 
     def stop(self, *_):
+        """Signal handler: finish the current tick, then leave the loop."""
         log.info("worker %s stopping", self.worker_id)
         self._stop = True
 
     def heartbeat(self):
+        """Record that this worker is alive; the alert evaluator raises worker_down when it goes stale."""
         WorkerHeartbeat.objects.update_or_create(
             worker_id=self.worker_id,
             defaults={
@@ -172,6 +176,7 @@ class Worker:
         return operations
 
     def run(self, once=False):
+        """Tick until stopped; a failed tick is retried after a pause. The heartbeat row is removed on exit."""
         signal.signal(signal.SIGTERM, self.stop)
         signal.signal(signal.SIGINT, self.stop)
         log.info("worker %s started", self.worker_id)

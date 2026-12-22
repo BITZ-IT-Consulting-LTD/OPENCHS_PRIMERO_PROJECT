@@ -11,6 +11,12 @@ a 4xx or a plain 500 (usually one bad payload) never does.
 
 
 class ConnectorError(Exception):
+    """Base of every connector failure. `error_class` selects the worker's handling (section 10.2).
+
+    `transient` is retried on schedule, `permanent` goes to needs_action, `auth` pauses sending, and
+    `uncertain` means the write may have been applied, so it is reconciled with a read before any resend.
+    """
+
     error_class = "transient"
     circuit_signal = False
 
@@ -52,19 +58,19 @@ class PermanentError(ConnectorError):
 
 
 class BadRequest(PermanentError):
-    pass
+    """Any other refusal below 500, or a request the client refuses to send (such as a subform row without an id)."""
 
 
 class Forbidden(PermanentError):
-    pass
+    """403: the account may not do this, or (Primero session mode) the CSRF token was refused."""
 
 
 class NotFound(PermanentError):
-    pass
+    """404: no such record, including a case that cannot be read back right after a write."""
 
 
 class Unprocessable(PermanentError):
-    pass
+    """422 from Primero: the body parsed but a value was refused; `field` holds the JSON pointers."""
 
 
 class FieldsNotSaved(PermanentError):

@@ -43,6 +43,8 @@ class OperatorActionError(Exception):
 
 
 class ReasonCode(models.TextChoices):
+    """The fixed reasons an operator may give for an action; free text is never accepted (section 8.10)."""
+
     PRIMERO_RECOVERED = "primero_recovered", "Primero is available again"
     CREDENTIALS_FIXED = "credentials_fixed", "Credentials or account fixed"
     CONFIG_FIXED = "config_fixed", "Configuration or mapping fixed"

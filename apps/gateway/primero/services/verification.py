@@ -32,12 +32,15 @@ CHECK_FAILED = "check_failed"
 
 @dataclass
 class VerifyReport:
+    """Operations checked, those that did not verify (failed reads included) and the number of failed reads."""
+
     checked: int = 0
     mismatches: list[tuple[str, str, str]] = field(default_factory=list)  # (operation id, referral ref, outcome)
     failures: int = 0
 
     @property
     def clean(self) -> bool:
+        """True when every operation checked verified."""
         return not self.mismatches and not self.failures
 
 

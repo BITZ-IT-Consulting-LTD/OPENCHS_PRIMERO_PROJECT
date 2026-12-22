@@ -20,6 +20,7 @@ REFERRAL_REF_PREFIX = "LSR-"
 
 
 def uuid_namespace() -> uuid.UUID:
+    """The per-environment case UUID namespace (PRIMERO_UUID_NAMESPACE); ImproperlyConfigured if not a UUID."""
     value = settings.PRIMERO["UUID_NAMESPACE"]
     try:
         return uuid.UUID(value)
@@ -28,10 +29,12 @@ def uuid_namespace() -> uuid.UUID:
 
 
 def primero_case_uuid(client_name: str, openchs_referral_id: str, namespace: uuid.UUID | None = None) -> uuid.UUID:
+    """Deterministic Primero case UUID (UUIDv5) for a client's OPENCHS referral id (DD-05)."""
     return uuid.uuid5(namespace or uuid_namespace(), f"{client_name}:{openchs_referral_id}")
 
 
 def new_referral_ref() -> str:
+    """A new referral reference: `LSR-` followed by a ULID."""
     return REFERRAL_REF_PREFIX + _ulid()
 
 

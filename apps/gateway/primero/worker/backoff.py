@@ -26,4 +26,5 @@ def capped_retry_after(seconds: float | None) -> float:
 
 
 def cap_counter(value: int) -> int:
+    """A counter held at SMALLINT_CAP so it always fits its smallint column."""
     return min(value, SMALLINT_CAP)

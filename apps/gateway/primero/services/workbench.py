@@ -29,14 +29,20 @@ VALUE_ACTIONS = BULK | {"row", "remove_row"}
 
 
 def refuse(message):
+    """Refuse the workbench action with one message for the editor."""
     raise MappingConfigError([message])
 
 
 def snapshot(digest):
+    """The stored snapshot (base64 mapping YAML and CSV tables) of a mapping hash."""
     return GatewayState.objects.get(key=activation.snapshot_key(digest)).value
 
 
 def suggested_version(label, route_id):
+    """The next version label unused on the route: the label's last number incremented, or `.1` appended.
+
+    The label is kept within 40 characters.
+    """
     versions = activation.used_versions(route_id)
     pattern = re.fullmatch(r"(.*?)([0-9]+)([^0-9]*)", label)
     if pattern:
@@ -55,6 +61,12 @@ def suggested_version(label, route_id):
 
 @transaction.atomic
 def start(user, route=None):
+    """Open a draft from the route's active mapping (or the global one) with the next free version label.
+
+    A REST route without its own mapping starts from an empty REST mapping. Attached reference trees are
+    pinned to their current source and version, and a route without its own mapping drops the inherited
+    tree options. The start is audited.
+    """
     pointer = activation.active_pointer(route.pk) if route else None
     if route and not pointer and route.destination.connector_type == "rest":
         raw = {
@@ -93,6 +105,11 @@ def start(user, route=None):
 
 
 def prepared(draft):
+    """Build the draft's mapping with the CSV tables of the snapshot it started from.
+
+    Returns the configuration, the YAML bytes and the tables. A REST mapping must belong to a draft on a
+    REST route.
+    """
     stored = snapshot(draft.base_hash)["csvs"]
 
     def read_file(name):
@@ -108,6 +125,10 @@ def prepared(draft):
 
 
 def destination_options(cfg, schema):
+    """For each value table used by a lookup rule, the destination options of the rule's target field.
+
+    A table used by several targets keeps only the options they all share with the same label.
+    """
     result = {}
     for rule in cfg.case_rules:
         transform, _, table = rule.transform.partition(":")
@@ -119,6 +140,7 @@ def destination_options(cfg, schema):
 
 
 def rest_schema(route):
+    """The approved request schema of a REST route's destination, or None."""
     if route is None or route.destination.connector_type != "rest":
         return None
     config = route.destination.connection
@@ -128,6 +150,11 @@ def rest_schema(route):
 
 
 def dry_run(cfg, kind, sample, *, route=None, schema=None):
+    """Prepare a synthetic create or update through the mapping; nothing is stored or sent.
+
+    Without a sample, the example payload under `docs/examples` is used. With a REST schema, the mapped body
+    is also checked against it and its issues are added to the result.
+    """
     if kind not in ("create", "update"):
         refuse("Choose create or update.")
     if not sample:
@@ -153,6 +180,15 @@ def dry_run(cfg, kind, sample, *, route=None, schema=None):
 
 @transaction.atomic
 def apply(pk, user, data, discovery=None):
+    """Apply one workbench action to a draft under a row lock, and audit it. Returns the draft and any dry run.
+
+    The revision must match, so no edit is lost. Only the editor may edit or submit, approve and reject need
+    the approval permission, and each action is allowed only in its state. Any change to the rules, values,
+    trees, samples or imported YAML clears the dry-run results. Submission needs every suggestion confirmed
+    or dismissed, passing dry runs on the current content for each enabled operation, required fields mapped,
+    every source code covered and an unused version label. Approval re-checks the dry runs, needs a different
+    approver in production and activates the mapping.
+    """
     draft = MappingDraft.objects.select_for_update().get(pk=pk)
     if str(draft.revision) != data.get("revision"):
         refuse("Draft changed. Reload before editing.")
@@ -329,6 +365,12 @@ def apply(pk, user, data, discovery=None):
 
 
 def edit_values(draft, user, cfg, content, table, action, data):
+    """Save or remove value-table rows (1 to 1,000 distinct known codes) and return the codes affected.
+
+    Saving needs confirmation and an approval reference, and each target must be a discovered destination
+    option; each row records who approved it and when. Removing redundant rows is refused if it would
+    change any mapping result.
+    """
     saving = action in ("row", "rows")
     if action == "row":
         requested = [{"code": data.get("code"), "target": data.get("target")}]
@@ -398,6 +440,7 @@ def edit_values(draft, user, cfg, content, table, action, data):
 
 
 def audit(draft, user, action, affected=None):
+    """Audit a workbench action by draft ID and action; bulk actions add the codes they affected."""
     data = {"draft_id": draft.pk, "reason_code": action}
     if affected is not None:
         data.update(count=len(affected), fields=affected)
@@ -405,12 +448,18 @@ def audit(draft, user, action, affected=None):
 
 
 def confirm_row(draft, user, table, code, target):
+    """Record that the user confirmed this code's or field's target, replacing any pending suggestion."""
     draft.reviews.update_or_create(
         table=table, source_code=code, defaults={"target": target, "confirmed_by": user, "confirmed_at": timezone.now()}
     )
 
 
 def add_suggestions(draft, cfg):
+    """Store field suggestions, and label matches scoring at least 80 for unmapped codes, as pending reviews.
+
+    REST destinations get no label matches, because their option values are not human labels. Existing
+    reviews are left as they are.
+    """
     suggestions = field_suggestions(draft, cfg, sample_paths(draft))
     # REST enum literals are values, so they cannot be compared to human labels.
     destination_labels = {} if rest_schema(draft.route) else draft.options
@@ -432,6 +481,12 @@ def add_suggestions(draft, cfg):
 
 
 def upload_mapping(draft, content):
+    """Replace the draft content with an imported mapping YAML that keeps every safeguard of its base.
+
+    Refuses YAML over the upload limit, YAML aliases, and a mapping that drops a protected, never-send or
+    reporter target of the mapping the draft started from. Every changed value row and field rule becomes a
+    pending review, and the dry-run results are cleared.
+    """
     if not content or len(content.encode("utf-8")) > settings.DATA_UPLOAD_MAX_MEMORY_SIZE:
         refuse("Choose a mapping YAML within the size limit.")
     try:

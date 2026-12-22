@@ -16,10 +16,11 @@ FIELDS = {"code", "label", "parent_code"}
 
 
 class ReferenceError(ValueError):
-    pass
+    """A reference file or reference set name was refused."""
 
 
 def parse_rows(blob: bytes, fmt: str) -> list[dict]:
+    """Decode a CSV or JSON reference file and validate its rows; files over the size limit are refused."""
     if len(blob) > LIMIT:
         raise ReferenceError("Reference file is too large.")
     try:
@@ -39,6 +40,11 @@ def parse_rows(blob: bytes, fmt: str) -> list[dict]:
 
 
 def validate_rows(rows):
+    """Check reference rows and return them sorted by code, each with its tree level (top level is 0).
+
+    Every row has exactly code, label and parent_code. Codes are unique, bounded and never `*`; labels are
+    bounded and printable. Every parent must exist and the tree must have no cycle.
+    """
     if not isinstance(rows, list) or not 0 < len(rows) <= MAX_ROWS:
         raise ReferenceError("Expected a non-empty list within the row limit.")
     index = {}
@@ -76,6 +82,10 @@ def validate_rows(rows):
 
 @transaction.atomic
 def save_version(source_id, name, rows, origin):
+    """Store rows as the next version of a source's reference set, or return the version with identical content.
+
+    The source row is locked, so concurrent imports for one source are numbered one at a time.
+    """
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", name):
         raise ReferenceError("Invalid reference set name.")
     source = ClientCredential.objects.select_for_update().get(pk=source_id)

@@ -34,6 +34,11 @@ def own_transition_status(transitions: list[dict], cfg: MappingConfig, referral_
 
 
 def read_progress(client, target, mapping):
+    """Read the gateway referral's transition status and the case status (section 8.12).
+
+    A missing case gives `case_found=False`. The referral status is None when the gateway's referral is
+    not on the case and an empty string when its status is unknown; an unknown case status is None.
+    """
     try:
         transitions = client.list_referrals(target.remote_id)
     except NotFound:

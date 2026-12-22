@@ -7,6 +7,7 @@ MISSING = object()
 
 
 def valid_path(path, *, allow_empty=False):
+    """Whether `path` is a dotted path of 1 to 12 segments of letters, digits, `_` or `-` (empty if `allow_empty`)."""
     if not isinstance(path, str):
         return False
     if path == "":
@@ -16,6 +17,7 @@ def valid_path(path, *, allow_empty=False):
 
 
 def lookup(document, path, default=MISSING):
+    """Follow a dotted path through dicts and lists (decimal indexes); `default` when a segment is missing."""
     if not path:
         return document
     for part in path.split("."):

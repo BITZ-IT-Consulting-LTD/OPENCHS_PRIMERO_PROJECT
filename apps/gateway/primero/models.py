@@ -77,6 +77,8 @@ class Destination(models.Model):
 
 
 class Route(models.Model):
+    """An approved route from one source to one destination: permitted operation types and data-sharing reference."""
+
     source = models.ForeignKey(ClientCredential, on_delete=models.PROTECT, related_name="routes")
     destination = models.ForeignKey(Destination, on_delete=models.PROTECT, related_name="routes")
     code = models.CharField(max_length=64)
@@ -444,6 +446,8 @@ class ReferenceSet(models.Model):
 
 
 class ReferenceItem(models.Model):
+    """One code of a reference set version, with its label and parent code."""
+
     reference_set = models.ForeignKey(ReferenceSet, related_name="items", on_delete=models.CASCADE)
     code = models.CharField(max_length=128)
     label = models.CharField(max_length=255)
@@ -476,6 +480,8 @@ class ReferenceConnection(models.Model):
 
 
 class MappingDraft(models.Model):
+    """A mapping edited in the workbench, for the default mapping or one route, until it is submitted and approved."""
+
     route_base_hash = models.CharField(max_length=64, blank=True)
     route = models.ForeignKey(Route, on_delete=models.PROTECT, null=True, blank=True)
     base_hash = models.CharField(max_length=64)
@@ -498,6 +504,11 @@ class MappingDraft(models.Model):
 
 
 class ValueRowReview(models.Model):
+    """A value-row decision on a draft: a scored suggestion until confirmed, or a confirmed row.
+
+    Every unconfirmed suggestion must be confirmed or dismissed before the draft can be submitted.
+    """
+
     draft = models.ForeignKey(MappingDraft, related_name="reviews", on_delete=models.CASCADE)
     table = models.CharField(max_length=120)
     source_code = models.CharField(max_length=128)
@@ -511,6 +522,8 @@ class ValueRowReview(models.Model):
 
 
 class SamplePayload(models.Model):
+    """An encrypted synthetic sample of one operation kind for a draft; the retention job deletes it once expired."""
+
     draft = models.ForeignKey(MappingDraft, related_name="samples", on_delete=models.CASCADE)
     kind = models.CharField(max_length=6)
     key_id = models.PositiveIntegerField()
@@ -523,6 +536,8 @@ class SamplePayload(models.Model):
 
 
 class ConfigChange(models.Model):
+    """A proposed destination, route or reference-connection change, with who proposed and who approved it."""
+
     class Kind(models.TextChoices):
         DESTINATION = "destination"
         ROUTE = "route"

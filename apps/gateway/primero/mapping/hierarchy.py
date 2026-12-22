@@ -8,6 +8,12 @@ from primero.models import ReferenceSet
 
 
 def load_tree(options):
+    """One imported reference set version as a plain tree: source, name, version and rows ordered by code.
+
+    `options` names the `reference_set` and may give its `source` and `version`; without a version the
+    latest import is used. Raises ValueError when the set is unknown, or exists under more than one
+    source and none is named.
+    """
     versions = ReferenceSet.objects.filter(name=options["reference_set"])
     if source := options.get("source"):
         versions = versions.filter(source__name=source)
@@ -23,6 +29,10 @@ def load_tree(options):
 
 
 def combined_rows(table, trees):
+    """The rows of every tree attached to one table, each tagged with the tree it came from.
+
+    Raises ValueError when a code appears in two trees or a chain of parent codes loops back on itself.
+    """
     rows = {}
     for tree in trees:
         name = f"{tree['source']}/{tree['name']} v{tree['version']}"
@@ -45,11 +55,14 @@ def combined_rows(table, trees):
 
 
 def tree_bytes(trees):
+    """Canonical JSON bytes of the attached trees, hashed into the mapping hash."""
     return json.dumps(trees, sort_keys=True, separators=(",", ":")).encode()
 
 
 @dataclass(frozen=True)
 class Resolution:
+    """How a code resolved: `origin` (set, inherited, fallback or unmapped), the code whose row applied, the target."""
+
     origin: str
     code: str | None
     target: str | None
@@ -82,6 +95,7 @@ def resolve(cfg, table, code, *, fallback=True):
 
 
 def coverage(cfg, table):
+    """Every reference row of a table with how it resolves: origin, the code it took its row from, and target."""
     return [
         {**row, "origin": result.origin, "from_code": result.code, "target": result.target}
         for row in cfg.reference_rows.get(table, [])
@@ -90,6 +104,7 @@ def coverage(cfg, table):
 
 
 def resolution_value(cfg, table, code):
+    """The (Primero ID, expected label) a code resolves to, fallback included, or None when it is unmapped."""
     result = resolve(cfg, table, code)
     if result.target is None:
         return None
@@ -97,11 +112,17 @@ def resolution_value(cfg, table, code):
 
 
 def without_rows(cfg, table, codes):
+    """A copy of the mapping without the given codes' rows in one table, to compare resolutions without them."""
     rows = {code: row for code, row in cfg.lookups[table].items() if code not in codes}
     return replace(cfg, lookups={**cfg.lookups, table: rows})
 
 
 def coverage_report(cfg, table):
+    """One table's coverage for the workbench: each row's resolution, counts by origin, orphans, redundant rows.
+
+    Orphans are worksheet codes that are not in the attached reference trees. Redundant rows (`inherit` tables
+    only) are explicit rows that resolve to the same Primero ID and label as their parent code.
+    """
     rows = coverage(cfg, table)
     indexed = {row["code"]: row for row in rows}
     counts = dict.fromkeys(("set", "inherited", "fallback", "unmapped"), 0)

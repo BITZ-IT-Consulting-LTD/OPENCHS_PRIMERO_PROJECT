@@ -33,6 +33,8 @@ IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9_-]{8,100}$")
 
 
 class ConsentSerializer(serializers.Serializer):
+    """The consent block sent with a referral or an update: status, lawful basis and who gave it."""
+
     status = serializers.ChoiceField(["given", "declined", "withdrawn", "not_obtainable"])
     lawful_basis = serializers.ChoiceField(["consent", "vital_interests"])
     # Optional: a helpline that does not record who gave consent sends null or leaves it out.
@@ -41,12 +43,20 @@ class ConsentSerializer(serializers.Serializer):
 
 
 def validate_identifier(value, *, field, pattern):
+    """Refuse an identifier that does not match the envelope profile's pattern (`invalid_abr_id` for an ABR ID)."""
     if not re.fullmatch(pattern, value):
         code = "invalid_abr_id" if field == "abr_id" else "invalid"
         raise serializers.ValidationError("invalid", code=code)
 
 
 class ReferralEnvelopeSerializer(serializers.Serializer):
+    """The `referral` block of a new referral, shaped by the caller's envelope profile.
+
+    The profile decides the identifier field and its pattern, which fields are required and whether
+    consent is. `source_record_id` is accepted as an alias of `openchs_referral_id` and `route_code`
+    as an alias of `service_code`; when both names are sent they must agree.
+    """
+
     openchs_referral_id = serializers.CharField(max_length=64)
     source_record_id = serializers.CharField(max_length=64, required=False)
     service_code = serializers.CharField(max_length=64, required=False)
@@ -109,6 +119,7 @@ class ReferralEnvelopeSerializer(serializers.Serializer):
 
 
 def canonical_case(case):
+    """Fold the `source_case_id` alias into `id`; when both are sent they must be the same value."""
     if "source_case_id" not in case:
         return case
     alias = case["source_case_id"]
@@ -125,6 +136,12 @@ def canonical_case(case):
 
 
 class CreateReferralSerializer(serializers.Serializer):
+    """Body of POST /referrals: the referral envelope and the case.
+
+    Only the case's shape is checked here (its ID, narrative and first client, or just its ID for
+    a routed source); the field rules are the mapping engine's.
+    """
+
     referral = ReferralEnvelopeSerializer()
     case = serializers.DictField()
 
@@ -158,6 +175,8 @@ class CreateReferralSerializer(serializers.Serializer):
 
 
 class UpdateEnvelopeSerializer(serializers.Serializer):
+    """The `update` block of POST /referrals/{ref}/updates: the update type, reason and who sent it."""
+
     # The enabled set and the reason rule come from the mapping file (engine), not from here.
     type = serializers.ChoiceField(["supplementary_information", "complete_partial", "correction", "re_referral"])
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, allow_null=True)
@@ -167,6 +186,8 @@ class UpdateEnvelopeSerializer(serializers.Serializer):
 
 
 class SendUpdateSerializer(serializers.Serializer):
+    """Body of POST /referrals/{ref}/updates: the update envelope, the case data and optional consent."""
+
     update = UpdateEnvelopeSerializer()
     consent = ConsentSerializer(required=False)
     case = serializers.DictField()

@@ -24,6 +24,11 @@ DEFAULTS = {
 
 
 def tree_options(data, root):
+    """Validate JSON tree options for a reference import and fill in the defaults.
+
+    Paths must be local templates (`{root}`, and `{parent}` in the child path), field selectors valid JSON
+    paths, and pagination either a page parameter or a next link, never both, with a page cap of 1 to 100.
+    """
     if not isinstance(data, dict) or data.keys() - OPTIONS or "path" not in data:
         raise ReferenceError("Configure the JSON tree path and supported field selectors.")
     values = {**DEFAULTS, **data}
@@ -108,6 +113,12 @@ def _pages(url, read, options, first_only):
 
 
 def fetch_json_tree(base, root, options, read, *, root_only=False):
+    """Read a vocabulary tree breadth first, following the child path for each code.
+
+    Every item needs a text code and label. Duplicates, an item under the wrong parent, more than MAX_ROWS
+    rows or a code unsafe in a path are refused. With `root_only`, only the first page of the root list is
+    read and returned unvalidated.
+    """
     options = tree_options(options, root)
     path = options["path"].replace("{root}", root)
     child_path = options["children_path"].replace("{root}", root)

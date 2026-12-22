@@ -55,6 +55,7 @@ class _Writer:
 
 
 def render(now=None) -> str:
+    """The whole `/metrics` page in the Prometheus text format, read from the database and the shared cache."""
     now = now or timezone.now()
     w = _Writer()
 

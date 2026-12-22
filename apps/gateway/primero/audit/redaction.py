@@ -21,6 +21,7 @@ _MASK = "***"
 
 
 def redact(text: str) -> str:
+    """Mask Bearer tokens and secret-named values, then collapse JSON-like objects and lists to `{redacted}`."""
     text = _BEARER.sub(r"\1" + _MASK, text)
     text = _SECRET_PAIR.sub(r"\1" + _MASK, text)
     previous = None
@@ -30,6 +31,8 @@ def redact(text: str) -> str:
 
 
 class RedactingFilter(logging.Filter):
+    """Redact each record's rendered message in place, so no handler sees the raw message arguments."""
+
     def filter(self, record: logging.LogRecord) -> bool:
         message = record.getMessage()
         record.msg = redact(message)

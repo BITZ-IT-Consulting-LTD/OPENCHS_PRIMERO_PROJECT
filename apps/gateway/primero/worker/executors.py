@@ -68,6 +68,12 @@ class OperationExecutor:
     # -- entry point -------------------------------------------------------------
 
     def run(self, op: Operation) -> None:
+        """Take one claimed operation through its remaining steps, or park it with the outcome.
+
+        An operation left uncertain by an earlier attempt is reconciled before any step runs. A lost
+        lease ends the run quietly: the sweeper and reconciliation take over (section 9.2). A routed
+        operation uses its own mapping snapshot; the default mapping is restored afterwards.
+        """
         default_mapping = self.cfg
         try:
             self._run(op)
@@ -459,18 +465,23 @@ class ExecutionState:
         self.mapping = mapping
 
     def call(self, fn, *, send=False):
+        """Make one Primero call under a live lease, with attempt evidence; `send` marks a write."""
         return self.executor._call(self.operation, fn, send=send)
 
     def advance(self, step, linkage=None):
+        """Commit the next step (and any new linkage state) while the lease is still held."""
         self.executor._advance(self.operation, step, linkage)
 
     def check_consent(self):
+        """Stop here if consent no longer allows sending (raises Cancelled or NeedsAction)."""
         self.executor._stop_if_consent_withdrawn(self.operation)
 
     def clear_uncertain(self):
+        """Clear the uncertain mark once a read showed the earlier call did not take effect, so the step runs again."""
         guarded_update(self.operation, self.executor.worker_id, last_error_class=None)
 
     def reconciled(self, reason, *, count=None):
+        """Audit a reconciliation decision with its reason code and an optional count."""
         op = self.operation
         data = {"step": op.step, "reason_code": reason}
         if count is not None:

@@ -11,11 +11,13 @@ from .signing import new_secret
 
 
 def store_secret(client: ClientCredential, secret: str) -> None:
+    """Encrypt `secret` with the current payload key onto the client row; the caller saves the row."""
     ciphertext, key_id = cipher().encrypt({"secret": secret})
     client.callback_secret_ciphertext, client.callback_secret_key_id = ciphertext, key_id
 
 
 def load_secret(client: ClientCredential) -> str | None:
+    """The decrypted signing secret, or None when the client has none."""
     if not client.callback_secret_ciphertext or client.callback_secret_key_id is None:
         return None
     return cipher().decrypt(client.callback_secret_ciphertext, client.callback_secret_key_id)["secret"]

@@ -8,7 +8,8 @@ the circuit at the same moment):
 2. every operation in `retry_wait` gets its full retry budget back;
 3. operations that went to `failed` with error class `transient` between the first failure of the
    streak and the close time are queued again, each audited as `requeued_after_outage`;
-4. an informational `backlog_draining` alert is opened with the count; `drain.finish_if_idle` closes it.
+4. an informational `backlog_draining` alert is opened (the count goes to the log and the result);
+   `drain.finish_if_idle` closes it.
 
 Never queued again: consent-withdrawn referrals, cancelled and needs_action operations, and
 failures for any other reason. A queued-again operation goes through the normal claim path; one that
@@ -38,6 +39,8 @@ BACKLOG_ALERT_KEY = "backlog_draining"
 
 @dataclass(frozen=True)
 class RecoveryResult:
+    """What one outage recovery did: outage length, budgets reset, operations re-queued, backlog left."""
+
     duration_seconds: int
     retries_reset: int
     requeued: int

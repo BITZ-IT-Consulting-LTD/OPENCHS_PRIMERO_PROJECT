@@ -20,6 +20,8 @@ class UnmappedValue(Exception):
 
 
 class InvalidValue(Exception):
+    """The value has the wrong shape; `code` is the field issue code, for example `invalid_date`."""
+
     def __init__(self, code: str):
         super().__init__(code)
         self.code = code
@@ -42,6 +44,7 @@ def _text(raw) -> str:
 
 
 def trim(raw, arg, cfg):
+    """The value as clean text without surrounding whitespace; None gives an empty string."""
     return _text(raw)
 
 
@@ -50,21 +53,25 @@ def _name_parts(raw) -> list[str]:
 
 
 def split_first(raw, arg, cfg):
+    """The first word of a name, or None when the name is blank."""
     parts = _name_parts(raw)
     return parts[0] if parts else None
 
 
 def split_middle(raw, arg, cfg):
+    """The words between the first and the last, or None when there are none."""
     parts = _name_parts(raw)
     return " ".join(parts[1:-1]) or None
 
 
 def split_last(raw, arg, cfg):
+    """The last word of a name of two or more words, or None for a one-word or blank name."""
     parts = _name_parts(raw)
     return parts[-1] if len(parts) > 1 else None
 
 
 def date_zone(arg: str | None) -> ZoneInfo:
+    """The time zone a rule names, or the default (Africa/Maseru) when it names none."""
     return ZoneInfo(arg or DEFAULT_DATE_ZONE)
 
 
@@ -88,6 +95,7 @@ def epoch_or_iso_to_date(raw, arg, cfg):
 
 
 def age_from_value(raw, arg, cfg):
+    """A whole age from one to three ASCII digits, at most 130; anything else is `invalid_age`."""
     text = _text(raw)
     if not re.fullmatch(r"[0-9]{1,3}", text) or int(text) > 130:
         raise InvalidValue("invalid_age")
@@ -95,6 +103,10 @@ def age_from_value(raw, arg, cfg):
 
 
 def digits_only(raw, arg, cfg):
+    """The ASCII digits of the value with everything else removed, as text so a leading zero is kept.
+
+    A value with no digits at all is `invalid_value`.
+    """
     digits = re.sub(r"[^0-9]", "", _text(raw))
     if not digits:
         raise InvalidValue("invalid_value")
@@ -102,6 +114,7 @@ def digits_only(raw, arg, cfg):
 
 
 def to_bool(raw, arg, cfg):
+    """A boolean, or true/false, 1/0 or yes/no (ignoring case); anything else is `invalid_boolean`."""
     if isinstance(raw, bool):
         return raw
     text = _text(raw).lower()
@@ -113,6 +126,7 @@ def to_bool(raw, arg, cfg):
 
 
 def constant(raw, arg, cfg):
+    """The rule's own argument, not the source value: `true` and `false` become booleans, digits an integer."""
     if arg in ("true", "false"):
         return arg == "true"
     return int(arg) if arg and arg.isdigit() else arg
@@ -134,10 +148,16 @@ def _lookup_one(value, table: str, cfg) -> str:
 
 
 def lookup(raw, arg, cfg):
+    """The Primero ID of the value's approved row in table `arg`; without one, UnmappedValue.
+
+    In an `inherit` table a code without a row of its own takes its nearest ancestor's row; the `*`
+    fallback row is applied by the engine, not here.
+    """
     return _lookup_one(raw, arg, cfg)
 
 
 def multi_lookup(raw, arg, cfg):
+    """`lookup` for each non-blank item (a single value counts as a list of one); any unmapped item raises."""
     values = raw if isinstance(raw, list) else [raw]
     return [_lookup_one(v, arg, cfg) for v in values if _text(v)]
 
@@ -164,5 +184,6 @@ TRANSFORMS = {
 
 
 def apply_transform(spec: str, raw, cfg):
+    """Run the transform a rule names (`name` or `name:arg`) on one raw value."""
     name, arg = parse_transform(spec)
     return TRANSFORMS[name](raw, arg, cfg)

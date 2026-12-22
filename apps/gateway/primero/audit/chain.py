@@ -27,6 +27,7 @@ def compute_hash(*, prev_hash, occurred_at, event_type, actor_type, actor_id, re
 
 
 def hash_of(event) -> str:
+    """Recompute a stored event's hash from its fields, to compare with the `hash` it was saved with."""
     return compute_hash(
         prev_hash=event.prev_hash,
         occurred_at=event.occurred_at,

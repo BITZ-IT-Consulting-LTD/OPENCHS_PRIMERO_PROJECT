@@ -4,11 +4,15 @@ from django.db import models
 
 
 class OperationType(models.TextChoices):
+    """Kind of outbound operation: the first delivery of a referral, or an update to it."""
+
     CREATE_REFERRAL = "create_referral"
     SEND_UPDATE = "send_update"
 
 
 class UpdateType(models.TextChoices):
+    """Why a client sends an update for a referral the gateway already holds."""
+
     SUPPLEMENTARY_INFORMATION = "supplementary_information"
     COMPLETE_PARTIAL = "complete_partial"
     CORRECTION = "correction"
@@ -16,6 +20,8 @@ class UpdateType(models.TextChoices):
 
 
 class OperationStatus(models.TextChoices):
+    """Lifecycle state of an operation (state machine, section 9.3)."""
+
     QUEUED = "queued"
     SENDING = "sending"
     RETRY_WAIT = "retry_wait"
@@ -50,6 +56,8 @@ DISPLAY_STATUS = {
 
 
 class Step(models.TextChoices):
+    """The step of the delivery sequence an operation has reached; work resumes from it."""
+
     CREATE_CASE = "create_case"
     REFER = "refer"
     PATCH = "patch"
@@ -59,6 +67,8 @@ class Step(models.TextChoices):
 
 
 class ErrorClass(models.TextChoices):
+    """Classification of an operation's last error, which decides the next action (section 10.2)."""
+
     TRANSIENT = "transient"
     PERMANENT = "permanent"
     AUTH = "auth"
@@ -67,6 +77,8 @@ class ErrorClass(models.TextChoices):
 
 
 class AttemptOutcome(models.TextChoices):
+    """Result recorded for one delivery attempt."""
+
     OK = "ok"
     TRANSIENT = "transient"
     PERMANENT = "permanent"
@@ -75,6 +87,8 @@ class AttemptOutcome(models.TextChoices):
 
 
 class LinkageState(models.TextChoices):
+    """How far the referral's destination record is known to exist: pending, case created, referred or unresolved."""
+
     PENDING = "pending"
     CASE_CREATED = "case_created"
     REFERRED = "referred"
@@ -82,6 +96,8 @@ class LinkageState(models.TextChoices):
 
 
 class NeedsActionCode(models.TextChoices):
+    """Reason an operation stopped and waits for a person (section 10.3)."""
+
     UNMAPPED_VALUE = "unmapped_value"
     CONFIG_MISSING_TARGET = "config_missing_target"
     REFERRAL_REFUSED = "referral_refused"
@@ -114,8 +130,9 @@ class CaseProgress(models.TextChoices):
     CLOSED = "closed"
 
 
-# Referral statuses after which the transition cannot change again.
 class BusinessStatus(models.TextChoices):
+    """Referral status read from a REST destination through its configured status map."""
+
     NOT_CONFIRMED = "not_confirmed", "Not confirmed"
     AWAITING_ACCEPTANCE = "awaiting_acceptance", "Awaiting acceptance"
     ACCEPTED = "accepted", "Accepted"
@@ -125,30 +142,37 @@ class BusinessStatus(models.TextChoices):
 
 
 UNMAPPED_PROGRESS = "unmapped"
+# Statuses after which a referral cannot change again: progress polling stops there.
 FINAL_BUSINESS_PROGRESS = (BusinessStatus.REJECTED, BusinessStatus.COMPLETED, BusinessStatus.REVOKED)
-
-
 FINAL_REFERRAL_PROGRESS = (ReferralProgress.REJECTED, ReferralProgress.REVOKED)
 
 
 class EventKind(models.TextChoices):
+    """What a status event records: a change of operation status, or of referral progress."""
+
     STATUS = "status"
     PROGRESS = "progress"
 
 
 class ActorType(models.TextChoices):
+    """Who caused an audited event: a client system, the gateway itself or an operator."""
+
     CLIENT = "client"
     SYSTEM = "system"
     OPERATOR = "operator"
 
 
 class CallbackStatus(models.TextChoices):
+    """Delivery state of a status callback to the calling system (section 6.4)."""
+
     PENDING = "pending"
     DELIVERED = "delivered"
     EXPIRED = "expired"
 
 
 class ConsentStatus(models.TextChoices):
+    """Consent state recorded for a referral."""
+
     GIVEN = "given"
     DECLINED = "declined"
     WITHDRAWN = "withdrawn"
@@ -156,6 +180,8 @@ class ConsentStatus(models.TextChoices):
 
 
 class LawfulBasis(models.TextChoices):
+    """Lawful basis recorded for sharing a referral."""
+
     CONSENT = "consent"
     VITAL_INTERESTS = "vital_interests"
 

@@ -39,6 +39,8 @@ def nesting_depth(raw: bytes, limit: int = MAX_JSON_DEPTH) -> int:
 
 
 class BoundedJSONParser(JSONParser):
+    """JSON parser that reads at most the upload limit plus one byte and refuses deep nesting before decoding."""
+
     def parse(self, stream, media_type=None, parser_context=None):
         from .errors import ApiError  # imported here: errors.py imports DRF views, which load this parser
 

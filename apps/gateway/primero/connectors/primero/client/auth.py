@@ -35,6 +35,7 @@ class SessionAuth(Authenticator):
         self._logged_in = False
 
     def headers(self) -> dict:
+        """The CSRF header for the current session, logging in first if needed. AuthError while paused."""
         with self._lock:
             self._check_paused()
             if not self._logged_in:

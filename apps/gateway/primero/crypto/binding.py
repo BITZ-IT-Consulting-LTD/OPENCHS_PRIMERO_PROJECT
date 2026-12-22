@@ -12,6 +12,7 @@ BIND_KEY = "_bind"
 
 
 def bind(bundle: dict, operation_id: uuid.UUID, case_uuid: uuid.UUID) -> dict:
+    """Add the binding (operation id and case UUID) to a bundle before it is encrypted."""
     return {**bundle, BIND_KEY: {"operation_id": str(operation_id), "case_uuid": str(case_uuid)}}
 
 

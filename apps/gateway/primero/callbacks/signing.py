@@ -20,6 +20,7 @@ class InvalidSignature(Exception):
 
 
 def new_secret() -> str:
+    """A random 256-bit secret in the `whsec_<base64>` form."""
     return SECRET_PREFIX + base64.b64encode(secrets.token_bytes(32)).decode()
 
 
@@ -28,12 +29,14 @@ def _key(secret: str) -> bytes:
 
 
 def sign(secret: str, message_id: str, timestamp: int, body: bytes) -> str:
+    """The `v1,<base64 HMAC-SHA256>` signature over `<id>.<timestamp>.<body>`."""
     signed = f"{message_id}.{timestamp}.".encode() + body
     digest = hmac.new(_key(secret), signed, hashlib.sha256).digest()
     return "v1," + base64.b64encode(digest).decode()
 
 
 def headers_for(secret: str, message_id: str, body: bytes, timestamp: int | None = None) -> dict:
+    """The three Standard Webhooks headers for `body`, timestamped now unless `timestamp` is given."""
     timestamp = int(time.time()) if timestamp is None else timestamp
     return {
         "webhook-id": message_id,

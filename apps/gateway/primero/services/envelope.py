@@ -15,6 +15,8 @@ QUANTIFIER = re.compile(r"\{([0-9]{1,2})(?:,([0-9]{1,2}))?\}")
 
 @dataclass(frozen=True)
 class Profile:
+    """A route's envelope: required optional fields, identifier field and grammar, and consent policy."""
+
     name: str
     required: frozenset[str]
     identifier_field: str
@@ -51,6 +53,12 @@ def _check_pattern(pattern):
 
 
 def envelope_profile(config=None):
+    """Build and validate an envelope profile from route configuration; empty means the OPENCHS profile.
+
+    Raises ValueError for unknown keys, an identifier field that clashes with a core or optional field,
+    required fields outside the allowed set, an OPENCHS profile without required consent, or an identifier
+    regex outside the bounded grammar (literals, classes, repetitions up to 64, one variable-width segment).
+    """
     if config is None:
         config = {}
     if not isinstance(config, dict) or config.keys() - {
@@ -90,4 +98,5 @@ def envelope_profile(config=None):
 
 
 def wire_profile(route):
+    """The envelope profile of a route, or the default OPENCHS profile when there is no route."""
     return envelope_profile(route.envelope_profile if route is not None else {})

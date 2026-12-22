@@ -37,6 +37,11 @@ from .reference_sets import LIMIT, MAX_ROWS, ReferenceError, save_version, valid
 
 
 def reference_auth(base, data, *, resolve=False):
+    """Validate a reference endpoint and its read-only credential; bearer is the default mode.
+
+    Refuses unknown authentication fields and any endpoint or credential binding the outbound policy rejects.
+    Returns the checked base URL and the authentication configuration.
+    """
     if not isinstance(data, dict) or data.keys() - {item.name for item in fields(OutboundAuthConfig)}:
         raise ReferenceError("Unsupported reference authentication field.")
     try:
@@ -51,11 +56,13 @@ def reference_auth(base, data, *, resolve=False):
 
 
 def reference_settings(base, root, secret_env, minutes):
+    """Validate a root, refresh interval and secret variable for a reference endpoint; returns the base URL."""
     validate_schedule(root, minutes)
     return reference_auth(base, {"secret_env": secret_env}, resolve=True)[0]
 
 
 def validate_schedule(root, minutes, reference_format="openchs", fetch_config=None):
+    """Check a root and a refresh interval of 60 to 10080 minutes, for an OPENCHS numeric root or a JSON tree."""
     if not isinstance(root, str) or len(root) > 32 or type(minutes) is not int or not 60 <= minutes <= 10080:
         raise ReferenceError("Provide a valid root and an interval of 60 to 10080 minutes.")
     if reference_format == "json_tree":
@@ -65,6 +72,7 @@ def validate_schedule(root, minutes, reference_format="openchs", fetch_config=No
 
 
 def validate_roots(roots, minutes, reference_format, fetch_config):
+    """Check 1 to 20 distinct roots (exactly one for a JSON tree), each against the schedule rules."""
     if (
         not isinstance(roots, list)
         or not 1 <= len(roots) <= 20
@@ -78,10 +86,16 @@ def validate_roots(roots, minutes, reference_format, fetch_config):
 
 
 def configured_reference(connection):
+    """The checked base URL and authentication configuration of a stored reference connection."""
     return reference_auth(connection.base_url, {"secret_env": connection.secret_env, **connection.auth_config})
 
 
 def fetch_tree(source_id, root, *, configured=None):
+    """Fetch a source's reference tree through its configured connection, or the legacy OPENCHS settings.
+
+    A configured connection must belong to the source and be enabled. The legacy path takes a numeric root
+    only, and its settings must name this source.
+    """
     if configured is not None:
         if configured.source_id != source_id or not configured.enabled:
             raise ReferenceError("Choose the source's reference connection.")
@@ -250,10 +264,17 @@ def _read_category(session, url, auth, total_bytes, *, deadline=None):
 
 
 def test_reference_connection(connection):
+    """Read the connection's roots without descending into children, to prove access; nothing is stored."""
     _read_configured(connection, connection.root, root_only=True)
 
 
 def refresh(connection):
+    """Fetch a connection's tree and store it as a new reference set version, or reuse an identical one.
+
+    A failed fetch raises a `reference_configuration` alert. The result is discarded if the connection was
+    edited or disabled, or its source revoked, during the fetch. Codes that an active mapping still uses but
+    the source no longer lists raise a `reference_drift` alert. Returns a one-line summary.
+    """
     configuration_alert = f"reference_configuration:{connection.pk}"
     try:
         rows = fetch_tree(connection.source_id, connection.root, configured=connection)

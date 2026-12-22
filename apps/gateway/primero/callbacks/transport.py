@@ -43,11 +43,14 @@ class UnsafeTarget(Exception):
 
 @dataclass(frozen=True)
 class Policy:
+    """Which outbound targets are allowed: plain HTTP or not, and the private networks that are allowed."""
+
     allow_http: bool = False
     allowed_networks: tuple = ()  # networks that may be private (the explicit allow-list)
 
     @classmethod
     def from_settings(cls, cfg: dict) -> "Policy":
+        """Read PRIMERO_CALLBACK_ALLOW_HTTP and PRIMERO_CALLBACK_ALLOWED_NETWORKS."""
         networks = tuple(ipaddress.ip_network(n.strip(), strict=False) for n in cfg["CALLBACK_ALLOWED_NETWORKS"])
         return cls(allow_http=cfg["CALLBACK_ALLOW_HTTP"], allowed_networks=networks)
 
@@ -65,6 +68,11 @@ def _embedded_ipv4(ip):
 
 
 def address_allowed(ip, policy: Policy) -> bool:
+    """Whether `ip` may be connected to.
+
+    Only global, non-multicast addresses, unless an allow-listed network contains the address. An IPv4
+    address embedded in IPv6 (mapped, 6to4 or NAT64) is checked as well.
+    """
     for candidate in filter(None, (ip, _embedded_ipv4(ip))):
         if any(candidate in network for network in policy.allowed_networks if network.version == candidate.version):
             continue
@@ -136,6 +144,12 @@ def _pinned(base, policy: Policy):
 
 
 class _PinnedAdapter(HTTPAdapter):
+    """Adapter that connects only to addresses `resolve_checked` approves, with TLS 1.2 or newer.
+
+    The address is resolved and checked at connect time; the certificate is still verified against the
+    host name in the URL.
+    """
+
     def __init__(self, policy: Policy):
         self._policy = policy
         super().__init__(max_retries=0)
@@ -156,6 +170,8 @@ class _PinnedAdapter(HTTPAdapter):
 
 @dataclass
 class SendResult:
+    """Outcome of one callback POST, with the HTTP status and a fixed error code when it failed."""
+
     outcome: str  # delivered, http_error, network_error, refused
     http_status: int | None = None
     error_code: str = ""

@@ -25,10 +25,16 @@ BUSINESS_STATUS_OF = {
 
 
 def progress_enabled() -> bool:
+    """Whether case progress from Primero is switched on."""
     return bool(settings.PRIMERO["PROGRESS_ENABLED"])
 
 
 def business_status(referral: Referral) -> str:
+    """The referral's business status for OPENCHS.
+
+    A stored REST business status comes first; then, with progress on, the Primero referral status mapped to
+    a business status. Anything else is `not_confirmed`: delivered never means accepted.
+    """
     if referral.progress_business_status:
         return referral.progress_business_status
     if not progress_enabled():
@@ -55,6 +61,7 @@ def progress_body(referral: Referral) -> dict | None:
 
 
 def consent_body(referral: Referral, record=None) -> dict:
+    """The consent response body: the referral's current consent, overlaid with the decision just recorded."""
     body = {
         "referral_ref": referral.referral_ref,
         "consent": {
@@ -78,6 +85,7 @@ def consent_body(referral: Referral, record=None) -> dict:
 
 
 def intake_body(op: Operation) -> dict:
+    """The body for an accepted request: operation id, status and the URL to poll."""
     return {
         "operation_id": str(op.id),
         "referral_ref": op.referral.referral_ref,
@@ -89,6 +97,7 @@ def intake_body(op: Operation) -> dict:
 
 
 def operation_body(op: Operation) -> dict:
+    """The GET /operations/{id} body; the Needs Action detail appears only on needs_action or unresolved."""
     needs_action = None
     if op.status in (OperationStatus.NEEDS_ACTION, OperationStatus.UNRESOLVED) and op.needs_action_code:
         needs_action = {"code": op.needs_action_code, "detail": op.needs_action_detail}
@@ -109,6 +118,7 @@ def operation_body(op: Operation) -> dict:
 
 
 def referral_body(referral: Referral) -> dict:
+    """The GET /referrals/{referral_ref} body, with the latest operation of each type (None where none)."""
     latest = {}
     for op in referral.operations.order_by("-seq"):
         latest.setdefault(op.type, operation_body(op))
@@ -131,6 +141,7 @@ def referral_body(referral: Referral) -> dict:
 
 
 def get_operation(client: ClientCredential, operation_id) -> Operation:
+    """The client's own operation; another client's operation is 404, exactly as if it did not exist."""
     op = Operation.objects.select_related("referral").filter(client=client, id=operation_id).first()
     if op is None:
         raise ApiError(404, "not_found")
@@ -138,6 +149,7 @@ def get_operation(client: ClientCredential, operation_id) -> Operation:
 
 
 def get_referral(client: ClientCredential, referral_ref: str) -> Referral:
+    """The client's own referral; another client's referral is 404, exactly as if it did not exist."""
     referral = Referral.objects.filter(client=client, referral_ref=referral_ref).first()
     if referral is None:
         raise ApiError(404, "not_found")
@@ -158,10 +170,12 @@ class _SettledXmin(Func):
 
 
 def encode_cursor(txid: int, event_id: int) -> str:
+    """Encode a feed position (transaction id, event id) as an opaque, versioned cursor."""
     return base64.urlsafe_b64encode(json.dumps([1, txid, event_id]).encode()).decode().rstrip("=")
 
 
 def decode_cursor(value: str) -> tuple[int, int]:
+    """Decode a feed cursor; anything malformed is a 400 with code `invalid_cursor`."""
     try:
         version, txid, event_id = json.loads(base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)))
         if version != 1 or not all(type(n) is int and n >= 0 for n in (txid, event_id)):
@@ -172,6 +186,7 @@ def decode_cursor(value: str) -> tuple[int, int]:
 
 
 def parse_limit(value: str | None) -> int:
+    """The feed page size: the default when absent, otherwise a whole number from 1 to FEED_MAX_LIMIT."""
     if value is None:
         return FEED_DEFAULT_LIMIT
     if not value.isdigit() or not 1 <= int(value) <= FEED_MAX_LIMIT:
@@ -203,6 +218,7 @@ def event_body(event: StatusEvent) -> dict:
 
 
 def callback_body(event: StatusEvent) -> dict:
+    """The status callback body (section 6.4): the feed event body with its type and timestamp."""
     return {"type": CALLBACK_EVENT_TYPE, "timestamp": event.occurred_at.isoformat(), "data": event_body(event)}
 
 

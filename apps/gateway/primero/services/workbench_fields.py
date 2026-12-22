@@ -10,6 +10,10 @@ from .workbench_samples import sample_paths
 
 
 def discover_fields(cfg, schema):
+    """Non-nested destination fields offered for mapping, with type and required flag.
+
+    Fields under a protected or never-send target, `id` or `module_id` are never offered.
+    """
     denied = cfg.protected_targets | cfg.never_send | {"module_id", "id"}
     return {
         name: {"type": field.get("type", ""), "required": bool(field.get("required"))}
@@ -19,18 +23,22 @@ def discover_fields(cfg, schema):
 
 
 def normal_name(label):
+    """Lower-case a label and keep only ASCII letters and digits, for fuzzy matching."""
     return re.sub(r"[^a-z0-9]", "", label.lower())
 
 
 def score(a, b):
+    """Similarity of two labels from 0 to 100, ignoring case and punctuation."""
     return round(100 * SequenceMatcher(None, normal_name(a), normal_name(b)).ratio())
 
 
 def current_rules(cfg):
+    """The mapping's case rules keyed by target field."""
     return {r.target: r for r in cfg.case_rules if r.target}
 
 
 def field_grid(draft, cfg):
+    """One row per discovered destination field, with its current rule, transform and value table or argument."""
     rules = current_rules(cfg)
     rows = []
     for target, field in sorted(draft.destination_fields.items()):
@@ -51,6 +59,7 @@ def field_grid(draft, cfg):
 
 
 def compatible(kind, types):
+    """Whether any of the sample JSON types can fill a destination field of this Primero field type."""
     allowed = {
         "text_field": {"string"},
         "textarea": {"string"},
@@ -63,6 +72,7 @@ def compatible(kind, types):
 
 
 def field_suggestions(draft, cfg, paths):
+    """Suggest a sample path for each unmapped field whose last path segment scores at least 75 against its name."""
     results = []
     for field in field_grid(draft, cfg):
         if field["rule"]:
@@ -81,6 +91,12 @@ def field_suggestions(draft, cfg, paths):
 
 
 def edit_rule(draft, cfg, content, data):
+    """Add or replace the case rule for one destination field in the draft content, once confirmed.
+
+    The target must be a discovered field that is not protected, never-send, `id` or `module_id`. Sources
+    are at most eight `case.` or `referral.` paths seen in an unexpired sample or already in the rule being
+    edited. The `constant` transform is refused, and a lookup must name an existing value table.
+    """
     target = data.get("target")
     if target not in draft.destination_fields or target.split(".")[0] in cfg.protected_targets | cfg.never_send | {
         "id",

@@ -41,6 +41,11 @@ def lease_safety_margin(app_configs, **kwargs):
 
 @register(deploy=False)
 def production_configuration(app_configs, **kwargs):
+    """Refuse a production start with an unsafe setting (primero.E001).
+
+    Covers debug, the mock, plain HTTP, an empty or wildcard host list, a weak secret key, missing keys or
+    credentials, insecure cookies, no HSTS and mapping auto-activation.
+    """
     cfg = settings.PRIMERO
     if cfg.get("ENVIRONMENT") != "production":
         return []
@@ -155,6 +160,7 @@ def outbound_connection_configuration(app_configs, databases=None, **kwargs):
 
 @register(deploy=False)
 def legacy_client_tls(app_configs, **kwargs):
+    """When client TLS variable names are configured, both must be set to existing absolute local files."""
     from primero.connectors.auth import certificate_pair
     from primero.connectors.errors import AuthError
 

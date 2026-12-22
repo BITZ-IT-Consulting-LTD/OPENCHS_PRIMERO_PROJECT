@@ -20,6 +20,8 @@ PATH_SEGMENT = re.compile(r"([A-Za-z0-9_]+)(?:\[(\d+)\])?")
 
 @dataclass(frozen=True)
 class Issue:
+    """A field problem: the source path and an issue code, never the value."""
+
     path: str
     code: str
 
@@ -29,6 +31,8 @@ class Issue:
 
 @dataclass
 class MappingResult:
+    """What one request mapped to: the payload bundle, every issue found, subform row IDs and the lookup trace."""
+
     payload_bundle: dict
     issues: list[Issue] = field(default_factory=list)
     subform_ids: dict = field(default_factory=dict)
@@ -80,6 +84,7 @@ def resolve_source(ctx: dict, source: str, cfg: MappingConfig) -> tuple[str, obj
 
 
 def is_blank(value) -> bool:
+    """None, a blank string, or an empty list or dict."""
     return value is None or (isinstance(value, str) and not value.strip()) or value in ([], {})
 
 
@@ -93,6 +98,12 @@ def is_absent(value, cfg: MappingConfig) -> bool:
 
 
 def condition_holds(condition: str, ctx: dict, mapped: dict | None = None) -> bool:
+    """Whether a rule's `when` holds: `<path>` set, `not <path>` unset, or `mapped.<target> has <value>`.
+
+    A path counts as set when it is neither blank nor false. The reporter guard
+    (`not referral.reporter_anonymous`) holds only when the flag is explicitly false, so a referral that
+    does not say whether the reporter is anonymous sends no reporter fields.
+    """
     on_mapped = MAPPED_CONDITION.match(condition)
     if on_mapped:
         target, wanted = on_mapped.groups()
@@ -112,6 +123,10 @@ IDENTITY_TARGETS = frozenset({"name_first", "name_middle", "name_last", "sex", "
 
 
 def identity_targets(cfg: MappingConfig) -> frozenset[str]:
+    """Child identity targets, which on an update only `complete_partial` may fill.
+
+    The fixed IDENTITY_TARGETS plus every profile-required target that a rule maps from `case.clients[0]`.
+    """
     required = {t for profile in cfg.profiles.values() for t in profile.get("required", [])}
     about_child = {r.target for r in cfg.case_rules if r.target and r.source.startswith("case.clients[0].")}
     return IDENTITY_TARGETS | (required & about_child)
@@ -181,6 +196,14 @@ def build_create(
     rest: bool = False,
     safeguarding: list[tuple[str, str]] | None = None,
 ) -> MappingResult:
+    """Map a Create Referral request to the case and referral payloads (section 8.4.2).
+
+    Every problem becomes an issue; nothing is defaulted. An absent source sends nothing, a code with no
+    approved row (and no fallback row) is `unmapped_value`, and a required target left without a value
+    is `required` on its least specific source path. The referral part is built only for a known service
+    with a consent decision. With `rest`, the bundle is a flat `body` with no module, consent or referral
+    fields.
+    """
     lookup_trace = [] if trace else None
     referral = body["referral"]
     ctx = {"referral": referral, "case": body["case"]}
@@ -284,6 +307,7 @@ def _age_dob_issues(data: dict, sources: dict[str, str]) -> list[Issue]:
 
 
 def build_referral_part(referral: dict, service: dict, referral_ref: str, cfg: MappingConfig) -> dict:
+    """The referral body: the service's recipient and type, the notes line naming the referral, `consent_overridden`."""
     return {
         "transitioned_to": service["transitioned_to"],
         "service": service["service_type"],

@@ -13,6 +13,7 @@ from .payload import PayloadCipher
 
 @register(deploy=False)
 def payload_keys_are_valid(app_configs, **kwargs):
+    """System check: error `primero.E012` when PRIMERO_PAYLOAD_KEYS is set but does not parse."""
     value = settings.PRIMERO.get("PAYLOAD_KEYS", "")
     if not value.strip():
         return []

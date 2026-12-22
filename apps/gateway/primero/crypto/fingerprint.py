@@ -14,6 +14,7 @@ LABEL = b"openchs-gateway-fingerprint-v1:"
 
 
 def fingerprint(secret: str) -> str:
+    """First 16 hex characters of SHA-256 over the label and the trimmed secret."""
     return hashlib.sha256(LABEL + secret.strip().encode()).hexdigest()[:16]
 
 

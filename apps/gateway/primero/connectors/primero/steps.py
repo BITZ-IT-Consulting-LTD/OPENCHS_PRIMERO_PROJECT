@@ -10,6 +10,8 @@ RECONCILE_AMBIGUOUS = NeedsActionCode.RECONCILE_AMBIGUOUS
 
 
 class Steps:
+    """Base of the Primero step handlers: holds the API client."""
+
     def __init__(self, client):
         self.client = client
 
@@ -20,6 +22,12 @@ def _blank(value) -> bool:
 
 class CreateSteps(Steps):
     # -- steps -------------------------------------------------------------------
+
+    """Create Referral: create_case -> refer -> fetch_display_id (section 8.5).
+
+    Each write step checks consent first. `refer` reads the case's referral list before it posts, because
+    Primero does not refuse a second identical referral.
+    """
 
     def _step_create_case(self, state: StepState, payload):
         op = state.operation

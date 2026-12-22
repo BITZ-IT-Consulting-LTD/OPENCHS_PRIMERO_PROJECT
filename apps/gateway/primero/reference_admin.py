@@ -14,12 +14,18 @@ from .services.reference_sets import LIMIT, ReferenceError, parse_rows, save_ver
 
 
 class UploadForm(forms.Form):
+    """Reference vocabulary upload: the source, the vocabulary name and a CSV or JSON file."""
+
     source = forms.ModelChoiceField(queryset=ClientCredential.objects.all())
     name = forms.SlugField(max_length=80)
     file = forms.FileField(help_text="CSV or JSON containing code, label and parent_code.")
 
 
 def preorder(items):
+    """Yield reference items parent before children, starting from the roots (empty `parent_code`).
+
+    Children keep their input order. An item whose parent is not in `items` is not yielded.
+    """
     children = {}
     for item in items:
         children.setdefault(item.parent_code, []).append(item)
@@ -32,6 +38,8 @@ def preorder(items):
 
 @admin.register(ReferenceSet)
 class ReferenceAdmin(admin.ModelAdmin):
+    """Reference vocabulary versions, read-only, with a tree view and an upload form."""
+
     list_display = ("name", "source", "version", "origin", "fetched_at")
     change_list_template = "admin/primero/reference_list.html"
     change_form_template = "admin/primero/reference_detail.html"
@@ -58,6 +66,7 @@ class ReferenceAdmin(admin.ModelAdmin):
         return super().change_view(request, object_id, form_url, context)
 
     def upload(self, request):
+        """Import an uploaded vocabulary file as a reference set version; needs `add_referenceset`."""
         if not request.user.has_perm("primero.add_referenceset"):
             raise PermissionDenied
         form = UploadForm(request.POST or None, request.FILES or None)

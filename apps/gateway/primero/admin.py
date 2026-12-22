@@ -57,18 +57,21 @@ STATUS_COLOURS = {
 
 
 def is_operator(user) -> bool:
+    """Active staff in the operators group, or a superuser: may view and run the audited actions."""
     if not (user.is_active and user.is_staff):
         return False
     return user.is_superuser or user.groups.filter(name=OPERATOR_GROUP).exists()
 
 
 def can_view(user) -> bool:
+    """Active staff in the operators or viewers group, or a superuser: may view the gateway admin."""
     if not (user.is_active and user.is_staff):
         return False
     return user.is_superuser or user.groups.filter(name__in=(OPERATOR_GROUP, VIEWER_GROUP)).exists()
 
 
 def status_badge(status: str):
+    """Coloured badge for an operation status, as safe HTML."""
     colour = STATUS_COLOURS.get(status, "#6b7280")
     return format_html(
         '<span style="background:{};color:#fff;padding:2px 8px;border-radius:10px;white-space:nowrap">{}</span>',
@@ -165,6 +168,8 @@ class ReadOnlyOperatorAdmin(admin.ModelAdmin):
 
 
 class ReadOnlyInline(admin.TabularInline):
+    """Inline table that viewers may read; nobody may add, change or delete rows through it."""
+
     extra = 0
     can_delete = False
     show_change_link = False
@@ -183,6 +188,8 @@ class ReadOnlyInline(admin.TabularInline):
 
 
 class AttemptInline(ReadOnlyInline):
+    """Attempt metadata of one operation: step, outcome, HTTP status and timing; no request or response body."""
+
     model = Attempt
     fields = ("attempt_no", "step", "outcome", "http_status", "error_code", "duration_ms", "started_at", "worker_id")
     readonly_fields = fields
@@ -191,6 +198,8 @@ class AttemptInline(ReadOnlyInline):
 
 
 class OperationInline(ReadOnlyInline):
+    """The operations of one referral, each linked to its own page."""
+
     model = Operation
     fields = ("operation_link", "type", "update_type", "badge", "step", "created_at")
     readonly_fields = fields
@@ -208,6 +217,8 @@ class OperationInline(ReadOnlyInline):
 
 @admin.register(Operation)
 class OperationAdmin(ReadOnlyOperatorAdmin):
+    """Operations list and detail, with the audited operator actions (section 8.10)."""
+
     list_display = (
         "seq",
         "short_id",
@@ -293,6 +304,7 @@ class OperationAdmin(ReadOnlyOperatorAdmin):
         return custom + super().get_urls()
 
     def operate_single(self, request, object_id, key):
+        """Run one operator action on a single operation from its detail page; unknown actions are refused."""
         if key not in ("retry", "cancel", "revalidate", "resolve_exists", "resolve_absent"):
             raise PermissionDenied
         queryset = Operation.objects.filter(pk=object_id).select_related("referral")
@@ -300,6 +312,7 @@ class OperationAdmin(ReadOnlyOperatorAdmin):
         return self._apply(request, key, queryset, back)
 
     def change_view(self, request, object_id, form_url="", extra_context=None):
+        """Show the action links to operators, and audit (`admin_viewed`) each opening of an operation."""
         extra_context = {
             **(extra_context or {}),
             "operator_links": (
@@ -380,6 +393,8 @@ class OperationAdmin(ReadOnlyOperatorAdmin):
 
 @admin.register(Referral)
 class ReferralAdmin(ReadOnlyOperatorAdmin):
+    """Referrals with their link to the destination record, progress and operations; metadata only."""
+
     list_display = (
         "referral_ref",
         "openchs_referral_id",
@@ -424,6 +439,8 @@ class ReferralAdmin(ReadOnlyOperatorAdmin):
 
 @admin.register(Alert)
 class AlertAdmin(ReadOnlyOperatorAdmin):
+    """Open and resolved alerts."""
+
     list_display = ("kind", "dedup_key", "opened_at", "last_notified_at", "occurrences", "is_open")
     list_filter = ("kind", "resolved_at")
     ordering = ("-opened_at",)
@@ -436,6 +453,8 @@ class AlertAdmin(ReadOnlyOperatorAdmin):
 
 @admin.register(Outage)
 class OutageAdmin(ReadOnlyOperatorAdmin):
+    """Destination outages: when the circuit opened and closed, and what was requeued."""
+
     list_display = ("opened_at", "closed_at", "failures_seen", "operations_requeued")
     ordering = ("-opened_at",)
     readonly_fields = list_display
@@ -443,6 +462,8 @@ class OutageAdmin(ReadOnlyOperatorAdmin):
 
 @admin.register(AuditEvent)
 class AuditEventAdmin(ReadOnlyOperatorAdmin):
+    """The audit trail with its hash chain; metadata only."""
+
     list_display = ("id", "occurred_at", "event_type", "actor_type", "actor_id", "operation_id", "data")
     list_filter = ("event_type", "actor_type")
     search_fields = ("operation_id", "referral_id", "actor_id")
@@ -482,18 +503,23 @@ class ClientCredentialAdmin(ReadOnlyOperatorAdmin):
 
 @admin.register(WorkerHeartbeat)
 class WorkerHeartbeatAdmin(ReadOnlyOperatorAdmin):
+    """Worker processes and when each was last seen."""
+
     list_display = ("worker_id", "hostname", "version", "started_at", "last_seen_at")
     readonly_fields = list_display
 
 
 @admin.register(GatewayState)
 class GatewayStateAdmin(ReadOnlyOperatorAdmin):
+    """Gateway runtime state rows; a circuit row can be cleared through the audited action."""
+
     list_display = ("key", "updated_at")
     readonly_fields = ("key", "value", "updated_at")
     actions = ("clear_circuit",)
 
     @admin.action(description="Clear circuit / auth pause (select the circuit row)", permissions=["operate"])
     def clear_circuit(self, request, queryset):
+        """Clear the selected circuit rows (`circuit` or `circuit@<destination>`) after a reason is chosen."""
         rows = [
             (row.key, row.key)
             for row in queryset.filter(models.Q(key="circuit") | models.Q(key__startswith="circuit@"))

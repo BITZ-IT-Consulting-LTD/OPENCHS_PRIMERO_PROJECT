@@ -84,6 +84,15 @@ def claim(
     destination_id: str = LEGACY_DESTINATION,
     expected_destination: Destination | None = None,
 ) -> list[Operation]:
+    """Lease up to `batch` due operations to this worker, in sequence order (section 11.2).
+
+    One statement selects with `FOR UPDATE SKIP LOCKED`, sets `sending`, the lease and the attempt
+    count, so two workers never claim the same row. An operation is skipped while an earlier
+    operation of its referral is neither delivered nor cancelled (section 11.3), and, outside the
+    legacy destination, unless an enabled, approved route allows its type. With
+    `expected_destination` nothing is claimed unless the destination is still enabled on the same
+    connection; the row is locked for the claim so that cannot change mid-way.
+    """
     if batch <= 0:
         return []
     with transaction.atomic(), connection.cursor() as cursor:
@@ -171,6 +180,7 @@ def poison_count(operation_id) -> int:
 
 
 def poison_limit() -> int:
+    """Lease expiries or crashes allowed before an operation is parked (PRIMERO_POISON_MAX_EXPIRIES)."""
     return settings.PRIMERO.get("POISON_MAX_EXPIRIES", 3)
 
 

@@ -32,6 +32,8 @@ MAX_LENGTH = 64
 
 @dataclass
 class BackfillReport:
+    """Counts from one display-ID backfill run, and why it stopped early if it did."""
+
     checked: int = 0
     filled: int = 0
     not_yet_assigned: int = 0
@@ -50,6 +52,11 @@ def missing_display_ids():
 
 
 def backfill_display_ids(client: PrimeroClient, batch: int | None = None, *, dry_run: bool = False) -> BackfillReport:
+    """Fill missing display IDs from Primero, at most `batch` referrals per run.
+
+    Does nothing while the circuit is not closed and stops at the first Primero error. A dry run only counts
+    the candidates and reads nothing. A referral is written only while its display ID is still empty.
+    """
     report = BackfillReport()
     if circuit.current_state() != circuit.CLOSED:
         report.stopped = "circuit_open"

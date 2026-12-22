@@ -34,12 +34,17 @@ def _limits() -> tuple[int, int]:
 
 
 def request_ip(request) -> str:
+    """Client address of the request (`client_ip`), or an empty string without a request."""
     from primero.api.authentication import client_ip
 
     return client_ip(request) if request is not None else ""
 
 
 def is_locked(username: str, ip: str = "") -> bool:
+    """True when the user name has reached the failed-login limit, or the address three times that limit.
+
+    A cache outage answers False, so it never locks everyone out.
+    """
     limit, _ = _limits()
     if limit <= 0:
         return False
@@ -52,6 +57,7 @@ def is_locked(username: str, ip: str = "") -> bool:
 
 
 def note_failure(username: str, ip: str = "") -> None:
+    """Count a failed login against the user name and the address for the lockout window; best effort."""
     limit, window = _limits()
     if limit <= 0:
         return

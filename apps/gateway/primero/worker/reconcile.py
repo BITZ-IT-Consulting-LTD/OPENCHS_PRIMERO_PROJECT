@@ -17,10 +17,12 @@ MODES = (AUTOMATIC, ASSISTED)
 
 
 def reconcile_mode() -> str:
+    """The configured reconciliation mode, `automatic` or `assisted`."""
     return settings.PRIMERO["RECONCILE_MODE"]
 
 
 def is_assisted() -> bool:
+    """True when operators, not the worker, settle `unresolved` operations."""
     return reconcile_mode() == ASSISTED
 
 

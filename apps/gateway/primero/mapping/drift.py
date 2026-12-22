@@ -58,6 +58,8 @@ MAX_REFS_PER_OPERATION = 5
 
 @dataclass(frozen=True)
 class Finding:
+    """One drift finding: what is wrong (`code`), where (`subject`), and the scope and key of what it holds."""
+
     code: str
     subject: str
     detail: str = ""
@@ -66,11 +68,14 @@ class Finding:
 
     @property
     def ref(self) -> str:
+        """`scope:key`, or the scope alone: how an operation held by drift names this finding."""
         return f"{self.scope}:{self.key}" if self.key else self.scope
 
 
 @dataclass
 class DriftReport:
+    """The result of one drift check: blocking errors, warnings, and counts of what was checked."""
+
     errors: list[Finding] = field(default_factory=list)
     warnings: list[Finding] = field(default_factory=list)
     counts: dict = field(default_factory=dict)
@@ -82,6 +87,7 @@ class DriftReport:
     def add(
         self, blocking: bool, code: str, subject: str, detail: str = "", scope: str = GLOBAL, key: str = ""
     ) -> None:
+        """Record a finding: as an error when `blocking`, otherwise as a warning."""
         (self.errors if blocking else self.warnings).append(Finding(code, subject, detail, scope, key))
 
 
@@ -90,6 +96,11 @@ def _same_label(a: str, b: str) -> bool:
 
 
 def check(cfg: MappingConfig, schema: PrimeroSchema, recipients: list[dict] | None) -> DriftReport:
+    """Compare the mapping with the live forms, options and refer-to users (section 8.4.5).
+
+    `recipients` is None when the refer-to list could not be read (a warning, not an error). Without
+    case forms for the module, the result is a global `module_missing` error plus the service checks.
+    """
     report = DriftReport()
     if not schema.fields:
         report.add(True, "module_missing", f"module {cfg.module_id}", "no case forms for the module", GLOBAL)
@@ -204,6 +215,11 @@ def run_check(client, cfg: MappingConfig, actor: str) -> DriftReport:
 
 
 def save_result(report: DriftReport, cfg: MappingConfig, actor: str) -> None:
+    """Store the result, open or resolve the `config_drift` alert and audit it.
+
+    Either way, operations held by drift whose findings are gone are queued again. A pass that follows
+    a failed check is audited as `config_loaded` with `drift_cleared`.
+    """
     previous = last_result()
     GatewayState.objects.update_or_create(
         key=STATE_KEY,
@@ -237,6 +253,7 @@ def save_result(report: DriftReport, cfg: MappingConfig, actor: str) -> None:
 
 
 def last_result() -> dict | None:
+    """The stored result of the latest drift check, or None when none has run."""
     return GatewayState.objects.filter(key=STATE_KEY).values_list("value", flat=True).first()
 
 
@@ -302,10 +319,12 @@ def affecting(errors: list[dict], op: Operation, payload: dict) -> list[str]:
 
 
 def drift_detail(refs: list[str]) -> str:
+    """The `needs_action_detail` of an operation held by drift: the refs of the findings that hold it."""
     return DRIFT_PREFIX + ", ".join(refs)
 
 
 def parked_refs(op: Operation) -> set[str]:
+    """The finding refs an operation held by drift was parked with, read back from its detail."""
     return set((op.needs_action_detail or "").removeprefix(DRIFT_PREFIX).split(", "))
 
 

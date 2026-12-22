@@ -29,6 +29,7 @@ CAPACITY = 1.0  # one token: the spacing is smooth, never a burst
 
 
 def rate_per_minute() -> int:
+    """The configured drain limit in operations per minute; 0 or less turns the limit off."""
     return int(settings.PRIMERO["DRAIN_RATE_PER_MINUTE"])
 
 
@@ -50,6 +51,7 @@ def start(destination_id=LEGACY_DESTINATION) -> None:
 
 
 def active(destination_id=LEGACY_DESTINATION) -> bool:
+    """True while a drain is under way for the destination and the limit is switched on."""
     row = GatewayState.objects.filter(key=destination_key(KEY, destination_id)).first()
     return bool(row and row.value.get("active")) and rate_per_minute() > 0
 

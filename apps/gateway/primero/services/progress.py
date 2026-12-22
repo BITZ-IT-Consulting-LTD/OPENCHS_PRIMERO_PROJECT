@@ -51,19 +51,22 @@ ACTOR = "progress_poll"
 
 @dataclass
 class ProgressReport:
+    """Counts from one progress poll run, and why it stopped early if it did."""
+
     checked: int = 0
     changed: int = 0
     referral_not_found: int = 0
     case_missing: int = 0
-    stopped: str = ""  # "", "circuit_open" or "primero_error"
+    stopped: str = ""  # "", "circuit_open", "primero_error", "configuration_unavailable" or "rest_error"
 
 
 def enabled() -> bool:
+    """Whether the progress poller is switched on (PRIMERO_PROGRESS_ENABLED)."""
     return bool(settings.PRIMERO["PROGRESS_ENABLED"])
 
 
 def pollable_referrals(stop_days: int | None = None, *, destination=LEGACY_DESTINATION):
-    """Delivered, not final referrals, least recently checked first."""
+    """Referrals delivered within the last `PROGRESS_STOP_DAYS` and not yet final, least recently checked first."""
     days = stop_days if stop_days is not None else settings.PRIMERO["PROGRESS_STOP_DAYS"]
     delivered = Operation.objects.filter(
         type=OperationType.CREATE_REFERRAL,
@@ -87,6 +90,12 @@ def poll_progress(
     dry_run: bool = False,
     cfg: MappingConfig | None = None,
 ) -> ProgressReport:
+    """Read the progress of up to `batch` legacy Primero referrals and store any change.
+
+    Does nothing while the circuit is not closed and stops at the first Primero error. A dry run only counts
+    the referrals due, and the run is skipped when there is no active mapping. Changes are stored with a
+    conditional update, so two concurrent runs never record the same change twice.
+    """
     report = ProgressReport()
     if circuit.current_state() != circuit.CLOSED:
         report.stopped = "circuit_open"
@@ -123,6 +132,7 @@ def poll_progress(
 
 
 def rest_destinations():
+    """Enabled REST destinations in this environment that have a status path configured."""
     return Destination.objects.filter(
         connector_type="rest",
         enabled=True,
@@ -132,6 +142,11 @@ def rest_destinations():
 
 
 def poll_rest_progress(destination, batch=None):
+    """Read the business status of up to `batch` referrals on one REST destination and store any change.
+
+    Stops when the destination has no ready connection or status path, while its circuit is not closed, or at
+    the first read error, which raises a `rest_progress_unavailable` alert that a later clean run clears.
+    """
     report = ProgressReport()
     config = ready_connection(destination)
     if config is None or not config.status_path:

@@ -34,18 +34,25 @@ MAX_TOKEN_BYTES = 262_144
 
 
 def basic_header(username, password):
+    """The `Authorization` value for HTTP Basic."""
     return "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()
 
 
 def bearer_headers(token):
+    """Headers carrying a Bearer token."""
     return {"Authorization": "Bearer " + token}
 
 
 def valid_token(token):
+    """Whether `token` is a non-empty string of visible ASCII characters (no spaces), safe in a header."""
     return isinstance(token, str) and bool(token) and token.isascii() and all(33 <= ord(c) <= 126 for c in token)
 
 
 def oauth_request(client_id, secret, style, *, scope="", audience=""):
+    """Form data and requests `auth` for an OAuth client-credentials token request.
+
+    `client_secret_basic` sends the client ID and secret as HTTP Basic; any other style puts them in the form.
+    """
     data = {"grant_type": "client_credentials"}
     auth = (client_id, secret) if style == "client_secret_basic" else None
     if auth is None:
@@ -58,18 +65,25 @@ def oauth_request(client_id, secret, style, *, scope="", audience=""):
 
 
 def missing_env(names):
+    """The names among `names` whose environment variable is unset or empty."""
     return [name for name in names if not os.environ.get(name)]
 
 
 def header_allowed(name, reserved=()):
+    """Whether `name` is a valid header name that the gateway does not set itself."""
     return isinstance(name, str) and HEADER.fullmatch(name) and name.lower() not in RESERVED_HEADERS.union(reserved)
 
 
 def safe_text(value, limit):
+    """Whether `value` is a string of at most `limit` printable ASCII characters (empty allowed)."""
     return isinstance(value, str) and len(value) <= limit and (not value or (value.isascii() and value.isprintable()))
 
 
 def certificate_names(cert_env, key_env):
+    """The client TLS certificate and key variable names, or () when neither is set.
+
+    ValueError when only one is set or a name is not a valid environment variable name.
+    """
     if not (cert_env or key_env):
         return ()
     if not all(isinstance(n, str) and ENV_NAME.fullmatch(n) for n in (cert_env, key_env)):
@@ -78,6 +92,12 @@ def certificate_names(cert_env, key_env):
 
 
 def certificate_pair(cert_env, key_env, *, allow_missing=False):
+    """The (certificate, key) file paths from the environment, or None when client TLS is not configured.
+
+    An unset variable raises AuthError (`destination_secret_missing`) unless `allow_missing`, which
+    returns None instead. Each path that is set must be an existing absolute local file (no network
+    share), or ValueError.
+    """
     names = certificate_names(cert_env, key_env)
     if not names:
         return None
@@ -111,6 +131,8 @@ def _token_json(response):
 
 @dataclass(frozen=True)
 class Credentials:
+    """A user name and password; the repr never shows them."""
+
     username: str
     password: str
 
@@ -130,6 +152,7 @@ class Authenticator:
         self._lock = threading.RLock()
 
     def headers(self) -> dict:
+        """Headers that authenticate the next request. AuthError while sending is paused."""
         raise NotImplementedError
 
     def invalidate(self) -> None:
@@ -147,6 +170,7 @@ class Authenticator:
         return False
 
     def pause(self) -> None:
+        """Stop sending credentials for the pause period: Primero locks an account after 6 failed logins."""
         self._paused_until = time.monotonic() + self._pause_seconds
 
     def _check_paused(self) -> None:
@@ -202,6 +226,7 @@ class BearerAuth(Authenticator):
         self.relogin_on_401 = bool(token_url or exchange) and not static_token
 
     def headers(self) -> dict:
+        """The Bearer header, fetching a token first when there is none or it is within the renewal margin."""
         with self._lock:
             self._check_paused()
             if self._token is None or self._clock() >= self._expires_at - self._current_margin:
@@ -245,6 +270,8 @@ class BearerAuth(Authenticator):
 
 @dataclass(frozen=True, kw_only=True)
 class OutboundAuthConfig:
+    """Outbound authentication settings of a destination. Secrets are environment variable names only."""
+
     auth_mode: str = "none"
     secret_env: str = ""
     username_env: str = ""
@@ -260,6 +287,7 @@ class OutboundAuthConfig:
     hmac_timestamp_header: str = ""
 
     def auth_env_names(self):
+        """Variable names this mode reads: user name (or client ID) and secret for basic and oauth, else the secret."""
         if self.auth_mode == "none":
             return ()
         if self.auth_mode in ("basic", "oauth"):
@@ -267,6 +295,12 @@ class OutboundAuthConfig:
         return (self.secret_env,)
 
     def validate_auth(self, base, modes, *, resolve=False, idempotency_header=""):
+        """Refuse (ValueError) settings that do not fit `auth_mode`.
+
+        Options of other modes must keep their defaults. Credential names must be bound to the host that
+        receives them (the token host for OAuth), and custom header names may not collide with headers the
+        gateway sets.
+        """
         mode = self.auth_mode
         if mode not in modes:
             raise ValueError("Choose a supported outbound authentication mode.")
@@ -321,6 +355,11 @@ class OutboundAuth:
         self._bearer = BearerAuth(exchange=self._exchange, clock=time.monotonic, renew_margin=0)
 
     def request(self, body=None):
+        """Credentials for one request, as (headers, requests `auth`).
+
+        Secrets are read from the environment on every call. HMAC signs `timestamp.body` or the body
+        alone. AuthError when a variable is unset or the secret is not valid in a header.
+        """
         cfg = self.config
         if missing_env(cfg.auth_env_names()):
             raise errors.AuthError("destination_secret_missing")
@@ -351,6 +390,10 @@ class OutboundAuth:
         return {cfg.api_key_header: cfg.api_key_prefix + secret}, None
 
     def refresh_after_401(self, retried):
+        """After a 401 with OAuth, drop the token; True when the request should be tried once more.
+
+        Other modes return False: a refused static credential is not retried.
+        """
         if self.config.auth_mode != "oauth":
             return False
         self._bearer.invalidate()
@@ -380,6 +423,7 @@ class OutboundAuth:
 
 
 def env_status(names):
+    """(name, `set` or `not set`) for each valid variable name; the value itself is never read out."""
     return [
         (name, "set" if os.environ.get(name) else "not set")
         for name in names

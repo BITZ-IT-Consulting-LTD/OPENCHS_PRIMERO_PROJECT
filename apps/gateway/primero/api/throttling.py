@@ -19,6 +19,8 @@ log = logging.getLogger("primero.api")
 
 
 class ClientRateThrottle(SimpleRateThrottle):
+    """Submission budget per client credential (PRIMERO_API_THROTTLE); allows the request if the cache is down."""
+
     scope = "client"
 
     def get_rate(self):
@@ -40,7 +42,7 @@ class ClientRateThrottle(SimpleRateThrottle):
 
 class StatusRateThrottle(ClientRateThrottle):
     """Budget of the status reads (feed, operation and referral lookups), separate from submissions
-    so polling can never starve POST /referrals (section 6.4)."""
+    so polling can never starve POST /referrals (section 6.3)."""
 
     scope = "status"
 

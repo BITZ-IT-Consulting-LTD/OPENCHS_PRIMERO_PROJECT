@@ -17,6 +17,11 @@ log = logging.getLogger("primero.alerts")
 
 
 def raise_alert(kind: str, dedup_key: str) -> None:
+    """Open an alert, or count one more occurrence if one is already open under `dedup_key`.
+
+    Only the open that creates the row sends a notification; a concurrent open that loses the unique
+    constraint race counts an occurrence instead.
+    """
     updated = Alert.objects.filter(dedup_key=dedup_key, resolved_at__isnull=True).update(
         occurrences=F("occurrences") + 1
     )
@@ -33,6 +38,7 @@ def raise_alert(kind: str, dedup_key: str) -> None:
 
 
 def resolve_alert(dedup_key: str) -> None:
+    """Resolve the open alert under `dedup_key`, if there is one."""
     if Alert.objects.filter(dedup_key=dedup_key, resolved_at__isnull=True).update(resolved_at=Now()):
         log.info("alert resolved: %s", dedup_key)
 
@@ -75,6 +81,7 @@ def evaluate_backend(now=None) -> dict:
 
 
 def key_kind(key: str) -> str:
+    """The alert kind for an audit-burst alert key."""
     return {"client_auth_failures": "auth_failures", "admin_login_failures": "admin_login"}[key]
 
 

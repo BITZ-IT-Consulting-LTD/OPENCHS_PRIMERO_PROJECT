@@ -42,6 +42,8 @@ MAPPED_CONDITION = re.compile(r"^mapped\.([A-Za-z0-9_]+) has ([A-Za-z0-9_.-]+)$"
 
 
 class MappingConfigError(Exception):
+    """The mapping is invalid or its activation is refused; `problems` lists every reason found."""
+
     def __init__(self, problems: list[str]):
         super().__init__("; ".join(problems))
         self.problems = problems
@@ -49,6 +51,8 @@ class MappingConfigError(Exception):
 
 @dataclass(frozen=True)
 class Rule:
+    """One case rule: the source path(s), the transform and the Primero target it fills (section 8.4.1)."""
+
     target: str | None
     source: str
     transform: str
@@ -58,6 +62,8 @@ class Rule:
 
 @dataclass(frozen=True)
 class MappingConfig:
+    """A validated, immutable mapping, identified by its `version` and content `hash` (section 8.3)."""
+
     version: str
     hash: str
     module_id: str
@@ -91,12 +97,14 @@ class MappingConfig:
 
     @property
     def pinned_reference_trees(self):
+        """The attached reference trees as a snapshot stores them: a list for a `trees` table, else the one tree."""
         return {
             table: attached if "trees" in self.lookup_options[table] else attached[0]
             for table, attached in self.reference_trees.items()
         }
 
     def required_targets(self, emergency: bool) -> set[str]:
+        """The targets the emergency or the standard profile requires."""
         return set(self.profiles["emergency" if emergency else "standard"]["required"])
 
     def active_services(self) -> dict:
@@ -398,12 +406,14 @@ def get_mapping() -> MappingConfig:
 
 
 def clear_cache() -> None:
+    """Forget the snapshots parsed by this process; the next use parses the active one again."""
     from . import activation
 
     activation.clear_cache()
 
 
 def mapping_ready() -> tuple[bool, str | None]:
+    """(True, None) when the active mapping can be loaded, else (False, the reason)."""
     from . import activation
 
     return activation.mapping_ready()

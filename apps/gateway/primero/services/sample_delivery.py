@@ -30,6 +30,11 @@ def _response(status, body):
 
 
 class LocalPrimeroTransport(requests.Session):
+    """A session that answers from the in-process mock Primero, only for localhost mock paths, never a socket.
+
+    Every call is sent with the mock's `ok_204` scenario header.
+    """
+
     def request(self, method, url, *, json=None, params=None, headers=None, **kwargs):
         parts = urlsplit(url)
         prefix = MOCK_PRIMERO_PREFIX + "/"
@@ -50,10 +55,16 @@ class LocalPrimeroTransport(requests.Session):
 
 
 def encode_json(body):
+    """Encode a JSON body as UTF-8, refusing NaN and Infinity."""
     return json.dumps(body, ensure_ascii=False, allow_nan=False).encode()
 
 
 class LocalRestTransport(requests.Session):
+    """A session that records a REST create in memory, only at the configured method and create path.
+
+    A second create for the same remote ID answers 409.
+    """
+
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -76,6 +87,8 @@ class LocalRestTransport(requests.Session):
 
 @dataclass
 class LocalReferral:
+    """Stand-in referral for a sample delivery; saving it stores nothing."""
+
     primero_case_uuid: uuid.UUID
     referral_ref: str
     primero_case_display_id: str = ""
@@ -85,6 +98,8 @@ class LocalReferral:
 
 
 class LocalState:
+    """Minimal operation state for a sample delivery: tracks the step and calls straight through."""
+
     def __init__(self, mapping, remote, referral_ref, step):
         self.mapping = mapping
         self.operation = SimpleNamespace(
@@ -103,6 +118,11 @@ class LocalState:
 
 
 def deliver_sample(kind, route_key, config, mapping, remote, ref, payload):
+    """Run a sample create through the route's connector steps against an in-process transport.
+
+    A REST route keeps its wire shape but none of its credentials; any other route goes to the mock Primero
+    with a throwaway password. True when every step ran in order and the operation reached done.
+    """
     if kind == "rest":
         # Reuse the approved wire shape without reading credentials for the real service.
         local = RestConfig(

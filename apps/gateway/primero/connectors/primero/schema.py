@@ -44,6 +44,7 @@ class PrimeroSchema:
         )
 
     def option_source(self, name: str) -> str:
+        """Where a field's options come from: `inline`, Primero's option source (such as `lookup <id>`), or empty."""
         item = self.fields.get(name) or {}
         return "inline" if item.get("option_strings_text") else (item.get("option_strings_source") or "")
 
@@ -62,6 +63,7 @@ class PrimeroSchema:
         return None
 
     def required_fields(self) -> set[str]:
+        """Required fields of the module's case forms, excluding fields on nested (subform) forms."""
         return {name for name, item in self.fields.items() if item.get("required") and not item["nested"]}
 
 

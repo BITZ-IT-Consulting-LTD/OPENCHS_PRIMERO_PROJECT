@@ -229,6 +229,12 @@ def validate_contract(contract):
 
 @dataclass
 class RestSchema:
+    """The destination schema of a REST connection, from its approved request contract.
+
+    Read-only fields and the ID field are not mapping targets. A field is required if any operation
+    requires it.
+    """
+
     contract: dict
     id_field: str
     fields: dict = field(init=False)
@@ -250,6 +256,7 @@ class RestSchema:
         return {v: v for v in prop.get("enum", ()) if isinstance(v, str) and 0 < len(v) <= 128 and v == v.strip()}
 
     def options(self, name):
+        """String choices every operation that declares an enum for `name` accepts; None when none declares one."""
         if name not in self.fields:
             return None
         choices = None
@@ -261,10 +268,16 @@ class RestSchema:
         return choices
 
     def stamp(self, mapping_hash):
+        """A hash of the mapping hash, ID field and contract; it changes when any of them does."""
         material = json.dumps([mapping_hash, self.id_field, self.contract], sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(material.encode()).hexdigest()
 
     def issues(self, kind, body):
+        """(field, code) pairs where `body` breaks the `create` or `update` contract.
+
+        Codes: reserved target, unknown field (closed schemas only), read-only, wrong type, unknown choice and
+        missing required field. On create the contract must also accept the generated ID as a writable string.
+        """
         shape = self.contract.get(kind)
         if not shape:
             return []

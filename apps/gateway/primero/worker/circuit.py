@@ -53,6 +53,7 @@ def _locked_state(destination_id) -> GatewayState:
 
 
 def current_state(destination_id=LEGACY_DESTINATION) -> str:
+    """The circuit state for a destination, read without a lock; no row yet means closed."""
     row = GatewayState.objects.filter(key=destination_key(KEY, destination_id)).first()
     return (row.value.get("state") if row else None) or CLOSED
 
@@ -108,6 +109,11 @@ def record_reachable(actor: str, destination_id=LEGACY_DESTINATION) -> None:
 
 
 def record_success(actor: str, destination_id=LEGACY_DESTINATION) -> None:
+    """Close the circuit and clear the failure count after a successful call.
+
+    When the circuit was open or half-open this also runs the outage recovery, audits the
+    closure, starts the backlog drain and resolves the alert, all in one transaction (section 10.6).
+    """
     with transaction.atomic():
         row = _locked_state(destination_id)
         was = row.value["state"]

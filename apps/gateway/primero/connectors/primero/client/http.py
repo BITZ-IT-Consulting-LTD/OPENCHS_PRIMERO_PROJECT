@@ -26,6 +26,8 @@ IDEMPOTENT_METHODS = {"GET", "HEAD"}
 
 @dataclass(frozen=True)
 class HttpConfig:
+    """Base URL, TLS verification (True or a CA bundle path) and timeouts of one Primero instance."""
+
     base_url: str
     verify: bool | str = True
     connect_timeout: float = 5
@@ -43,6 +45,8 @@ class _Tls12Adapter(HTTPAdapter):
 
 
 class PrimeroHttp:
+    """Requests session for one Primero instance: TLS 1.2 or newer, no HTTP-level retries, no redirects."""
+
     def __init__(self, config: HttpConfig, session: requests.Session | None = None):
         self.config = config
         self.base_url = config.base_url.rstrip("/") + "/"
@@ -110,6 +114,12 @@ def classify_exception(exc: requests.RequestException, method: str) -> errors.Co
 
 
 def classify_response(response: requests.Response, method: str, *, sensitive=()) -> errors.ConnectorError:
+    """Turn a non-2xx answer into a ConnectorError (section 7.3).
+
+    A 5xx on a write is uncertain, because it may have been applied; on a read it is retryable. Only
+    502-504 count toward the circuit breaker. Error details that contain a credential from the request
+    are dropped rather than kept as `code` or `field`.
+    """
     status = response.status_code
     code, field = _error_details(response, sensitive=sensitive)
     kwargs = {"http_status": status, "code": code, "field": field, "retry_after": _retry_after(response)}
