@@ -36,6 +36,9 @@ REPORTER_GUARD = "not referral.reporter_anonymous"
 _TRUE = {"yes", "true", "1"}
 _FALSE = {"no", "false", "0"}
 CONDITION = re.compile(r"^(not )?(case|referral)\.[A-Za-z0-9_.\[\]]+$")
+# A rule may depend on what an earlier rule mapped, e.g. "mapped.protection_concerns has other"
+# fills "If other, please specify" only when the concern came out as Other.
+MAPPED_CONDITION = re.compile(r"^mapped\.([A-Za-z0-9_]+) has ([A-Za-z0-9_.-]+)$")
 
 
 class MappingConfigError(Exception):
@@ -342,8 +345,11 @@ def _semantic_problems(data: dict, rules: tuple[Rule, ...]) -> list[str]:
             problems.append(f"case_rules/{i}: unknown time zone {arg!r}")
         elif name in ("lookup", "multi_lookup") and arg not in lookups:
             problems.append(f"case_rules/{i}: lookup table {arg!r} is not defined")
-        if rule.when and not CONDITION.match(rule.when):
-            problems.append(f"case_rules/{i}: condition must be '[not] <path>'")
+        mapped = MAPPED_CONDITION.match(rule.when or "")
+        if rule.when and not (CONDITION.match(rule.when) or mapped):
+            problems.append(f"case_rules/{i}: condition must be '[not] <path>' or 'mapped.<target> has <value>'")
+        elif mapped and mapped.group(1) not in {earlier.target for earlier in rules[:i]}:
+            problems.append(f"case_rules/{i}: condition names {mapped.group(1)!r}, which no earlier rule maps")
         is_reporter = rule.target in reporters or any(
             path.startswith(("case.reporter", "referral.reporter_")) for path in rule.source.split("|")
         )

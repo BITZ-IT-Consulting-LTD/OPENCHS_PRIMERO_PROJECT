@@ -1020,10 +1020,12 @@ Each target field is described by a rule:
   source: case.clients[0].contact_fullname
   transform: split_name.first
   required: true          # gateway refuses to send without it
-  when: null              # optional condition: "<path>" or "not <path>" (no expression language)
+  when: null              # optional condition: "<path>", "not <path>" or "mapped.<target> has <value>"
 ```
 
 **Alternative sources.** A `source` may list levels of one coded value, most specific first: `case.cat_id_4|case.cat_id_3|case.cat_id_2|case.cat_id_1`. The most specific level that holds a value (not blank, not an `unset_values` entry) and has an approved row is the one mapped, so a sub-category with no row of its own takes its parent's row: the table needs rows only for the categories that map differently from their parent. When no level maps, an approved **fallback row** (`"*"`, for example `"*": {primero_id: other, expected_label: Other}`) takes the value; the fallback is optional, per table, approved like any row and drift-checked. Without one the referral is held as `unmapped_value`, and the issue names the most specific level present. When no level holds a value, a required target is reported on the last (least specific) path. On an update, every path of such a rule is an updatable key.
+
+**Conditions on a mapped value.** `when: "mapped.<target> has <value>"` applies a rule only when an earlier rule mapped `<target>` to `<value>` (or, for a list, a list that contains it). It fills "If other, please specify" text only when the coded field came out as Other, for example `{target: protection_concerns_other, source: "case.cat_name_4|case.cat_name_3|case.cat_name_2|case.cat_name_1", transform: trim, when: "mapped.protection_concerns has other"}`. The check refuses a condition on a target that no earlier rule maps. Like any rule with a condition, it is applied on create only.
 
 **Transforms** are pure functions in `transforms.py`:
 - `trim`, `split_name.first|middle|last`;

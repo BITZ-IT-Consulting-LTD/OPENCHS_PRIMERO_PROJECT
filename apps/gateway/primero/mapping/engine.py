@@ -12,7 +12,7 @@ from datetime import date
 
 from primero.services.safeguarding import create_issues, update_issues
 
-from .config import MappingConfig, MappingConfigError
+from .config import MAPPED_CONDITION, MappingConfig, MappingConfigError
 from .transforms import InvalidValue, UnmappedValue, apply_transform, clean_text, note_entry
 
 PATH_SEGMENT = re.compile(r"([A-Za-z0-9_]+)(?:\[(\d+)\])?")
@@ -92,7 +92,12 @@ def is_absent(value, cfg: MappingConfig) -> bool:
     return is_blank(value) or (not isinstance(value, bool) and str(value).strip() in cfg.unset_values)
 
 
-def condition_holds(condition: str, ctx: dict) -> bool:
+def condition_holds(condition: str, ctx: dict, mapped: dict | None = None) -> bool:
+    on_mapped = MAPPED_CONDITION.match(condition)
+    if on_mapped:
+        target, wanted = on_mapped.groups()
+        value = (mapped or {}).get(target)
+        return wanted in value if isinstance(value, list) else value == wanted
     negate = condition.startswith("not ")
     value = resolve_path(ctx, condition.removeprefix("not "))
     if condition == "not referral.reporter_anonymous":
@@ -187,7 +192,7 @@ def build_create(
     for rule in cfg.case_rules:
         if rule.target:
             sources.setdefault(rule.target, rule.source)
-        if rule.when and not condition_holds(rule.when, ctx):
+        if rule.when and not condition_holds(rule.when, ctx, case_data):
             continue
         path, raw = resolve_source(ctx, rule.source, cfg)
         if is_absent(raw, cfg):

@@ -230,6 +230,58 @@ def test_fallback_applies_to_single_lookups(tmp_path):
     assert result.payload_bundle["case"]["data"]["sex"] == "other"
 
 
+SPECIFY = {
+    "target": "protection_concerns_other",
+    "source": "case.cat_name_2|case.cat_name_1",
+    "transform": "trim",
+    "when": "mapped.protection_concerns has other",
+}
+
+
+def _with_specify(tmp_path):
+    def mutate(d):
+        d["lookups"]["protection_concern"]["*"] = {"primero_id": "other", "expected_label": "Other", "approved": True}
+        d["case_rules"].append(dict(SPECIFY))
+
+    return load_mapping(_broken(tmp_path, mutate))
+
+
+def test_other_specify_is_filled_only_when_the_concern_is_other(tmp_path):
+    cfg = _with_specify(tmp_path)
+    names = {"cat_name_1": "Information Inquiry", "cat_name_2": "Synthetic sub-category"}
+    other = build_create(referral_body(case={"cat_id_1": "999998", "cat_id_2": "999999", **names}), cfg, REF)
+    assert other.ok, other.issues
+    data = other.payload_bundle["case"]["data"]
+    assert data["protection_concerns"] == ["other"]
+    assert data["protection_concerns_other"] == "Synthetic sub-category"
+    mapped = build_create(referral_body(case={"cat_id_1": "362263", **names}), cfg, REF)
+    assert mapped.ok, mapped.issues
+    assert "protection_concerns_other" not in mapped.payload_bundle["case"]["data"]
+
+
+def test_other_specify_without_names_sends_nothing(tmp_path):
+    cfg = _with_specify(tmp_path)
+    result = build_create(referral_body(case={"cat_id_1": "999999"}), cfg, REF)
+    assert result.ok, result.issues
+    assert "protection_concerns_other" not in result.payload_bundle["case"]["data"]
+
+
+@pytest.mark.parametrize(
+    "when, problem",
+    [
+        ("mapped.protection_concerns_other has other", "which no earlier rule maps"),
+        ("mapped.protection_concerns == other", "condition must be"),
+    ],
+)
+def test_mapped_condition_is_checked(tmp_path, when, problem):
+    def mutate(d):
+        d["case_rules"].insert(0, {**SPECIFY, "when": when})
+
+    with pytest.raises(MappingConfigError) as exc:
+        load_mapping(_broken(tmp_path, mutate))
+    assert problem in str(exc.value)
+
+
 def test_update_may_carry_any_category_level(cfg):
     body = {
         "update": {"type": "supplementary_information", "initiated_by": "agent.test01"},
