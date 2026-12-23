@@ -15,6 +15,7 @@ Run from apps/gateway inside the gateway container (it needs the test database):
 
 Options:
   --code-version   commit to print in the report (default: git rev-parse, else "unknown")
+  --tester         who ran the tests, printed on every scenario (default: "Automated test suite (pytest)")
   --junit FILE     reuse an existing JUnit XML file instead of running the tests
   --out FILE       report path (default docs/evidence/D3_TEST_REPORT.md)
 """
@@ -36,6 +37,8 @@ ROOT = Path(__file__).resolve().parent.parent
 EVIDENCE = ROOT / "docs" / "evidence"
 DEFAULT_JUNIT = Path("/tmp/d3-evidence-junit.xml")
 MOCK_ENVIRONMENT = "Mock Primero API v2 (in-process), PostgreSQL 16, gateway test settings: evidence level 2"
+DEFAULT_TESTER = "Automated test suite (pytest)"
+SEVERITIES = ("Critical", "High", "Medium", "Low")
 STATUS_TEXT = {"passed": "Passed", "failed": "Failed", "skipped": "Skipped", "missing": "Not run"}
 
 
@@ -117,7 +120,7 @@ def cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
 
 
-def render(catalogue, lesotho, results, docs, version, ran_at) -> str:
+def render(catalogue, lesotho, results, docs, version, ran_at, tester=DEFAULT_TESTER, defects=()) -> str:
     scenarios = catalogue["scenarios"]
     groups = catalogue["groups"]
     defaults = lesotho.get("defaults", {})
@@ -147,6 +150,7 @@ def render(catalogue, lesotho, results, docs, version, ran_at) -> str:
         "|---|---|",
         f"| Run date | {ran_at:%Y-%m-%d %H:%M} UTC |",
         f"| Code version | `{version}` |",
+        f"| Tester | {cell(tester)} |",
         f"| Environment (mock results) | {MOCK_ENVIRONMENT} |",
         "| Test data | Synthetic only: `docs/evidence/test-data/` (no real child, case, person or system) |",
         f"| Scenarios | {len(scenarios)}: {counts['passed']} passed, {counts['failed']} failed, "
@@ -186,7 +190,8 @@ def render(catalogue, lesotho, results, docs, version, ran_at) -> str:
             if primary["outcome"] == "passed"
             else f"{STATUS_TEXT[primary['outcome']]}: {primary.get('message') or 'no result recorded'}"
         )
-        inputs = ", ".join(f"[`{name}`](test-data/{name})" for name in s.get("inputs", [])) or "none (local TLS server)"
+        links = ", ".join(f"[`{name}`](test-data/{name})" for name in s.get("inputs", []))
+        inputs = links or s.get("inputs_note", "none")
         les = lesotho_results.get(s["id"]) or {}
         out += [
             "",
@@ -199,6 +204,7 @@ def render(catalogue, lesotho, results, docs, version, ran_at) -> str:
             f"| Expected | {cell(expected)} |",
             f"| Actual (mock) | {cell(actual)} |",
             f"| Date / code version | {ran_at:%Y-%m-%d} / `{version}` |",
+            f"| Tester | {cell(tester)} |",
             "| Environment | Mock Primero (level 2) |",
             f"| Test | `{s['test']}` ({primary.get('seconds', 0):.1f} s) |",
         ]
@@ -240,6 +246,29 @@ def render(catalogue, lesotho, results, docs, version, ran_at) -> str:
         )
     if simulated:
         out.append(f"- Lesotho (level 3), simulated only: {', '.join(simulated)} (reasons in each scenario above).")
+    out += ["", "## Defects", ""]
+    if defects:
+        by_severity = Counter(d["severity"] for d in defects)
+        out += [
+            "Defects found while producing this evidence. Each has a regression test that fails without its fix.",
+            "",
+            f"{len(defects)} found: "
+            + ", ".join(f"{by_severity[v]} {v}" for v in SEVERITIES if by_severity[v])
+            + f"; {sum(1 for d in defects if d['status'] != 'fixed')} open.",
+            "",
+            "| ID | Defect | Severity | Why this severity | Found by | Fix | Status |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        for d in defects:
+            found = "<br>".join(f"`{n}`" for n in d["found_by"])
+            fix = d["fix"] if d["status"] == "fixed" else "open"
+            fix_text = f"`{fix}`" + (f" ({d['fix_commit']})" if d["status"] == "fixed" else "")
+            out.append(
+                f"| {d['id']} | {cell(d['title'])} | {d['severity']} | {cell(d['severity_rationale'])} "
+                f"| {found} | {cell(fix_text)} | {d['status'].capitalize()} |"
+            )
+    else:
+        out.append("None recorded.")
     out += ["", "## How to repeat this run", "", "See [README.md](README.md) in this folder.", ""]
     return "\n".join(out)
 
@@ -247,6 +276,7 @@ def render(catalogue, lesotho, results, docs, version, ran_at) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--code-version")
+    parser.add_argument("--tester", default=DEFAULT_TESTER)
     parser.add_argument("--junit", type=Path)
     parser.add_argument("--out", type=Path, default=EVIDENCE / "D3_TEST_REPORT.md")
     args = parser.parse_args()
@@ -254,6 +284,7 @@ def main() -> int:
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "gateway.test_settings")
     catalogue = yaml.safe_load((EVIDENCE / "scenarios.yaml").read_text(encoding="utf-8"))
     lesotho = yaml.safe_load((EVIDENCE / "lesotho-results.yaml").read_text(encoding="utf-8")) or {}
+    defects = (yaml.safe_load((EVIDENCE / "defects.yaml").read_text(encoding="utf-8")) or {}).get("defects", [])
     nodes = node_ids(catalogue)
     junit = args.junit
     exit_code = 0
@@ -261,7 +292,14 @@ def main() -> int:
         junit = DEFAULT_JUNIT
         exit_code = run_tests(nodes, junit)
     report = render(
-        catalogue, lesotho, junit_results(junit), docstrings(nodes), code_version(args.code_version), datetime.now(UTC)
+        catalogue,
+        lesotho,
+        junit_results(junit),
+        docstrings(nodes),
+        code_version(args.code_version),
+        datetime.now(UTC),
+        args.tester,
+        defects,
     )
     args.out.write_text(report, encoding="utf-8", newline="\n")
     print(f"wrote {args.out.relative_to(ROOT)}")

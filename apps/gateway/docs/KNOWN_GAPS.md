@@ -142,14 +142,15 @@ events are mapped in design section 8.9, and the status page has the headline co
 
 ## 8. Defects found and fixed during the D3 evidence work
 
-Severity: **Critical** loses or duplicates a child's referral, or exposes case content; **High** stops
-or corrupts delivery, or lets a caller cause a server error; **Medium** wrongly refuses valid work or
-misleads an operator about delivery; **Low** is a cosmetic or efficiency fault. No defect rated Critical
-was found.
+Severity: **Critical** loses, duplicates or discloses a child's case; **High** delays or blocks
+referrals for everyone; **Medium** refuses a valid request or gives a wrong error, with a workaround;
+**Low** is a misleading message or wasted work with no effect on delivery. No defect rated Critical
+was found. The same ratings, with the commit that fixed each defect, are in
+[`evidence/defects.yaml`](evidence/defects.yaml) and the D3 test report.
 
 | Defect | Severity | Effect before the fix | Fixed in |
 |---|---|---|---|
-| Unicode digits (such as `²`) passed the number checks on the feed `limit`, the `Content-Length` header and Primero's `Retry-After` | High: any caller could cause a server error, and a Primero reply could crash the client | A 500 error instead of a 400, or a crash reading a Primero reply | `queries.py`, `api/middleware.py`, `client/http.py`, with tests |
+| Unicode digits (such as `²`) passed the number checks on the feed `limit`, the `Content-Length` header and Primero's `Retry-After` | Medium: a server error instead of a clear refusal; no referral was lost or exposed | A 500 error instead of a 400, or a crash reading a Primero reply | `queries.py`, `api/middleware.py`, `client/http.py`, with tests |
 | An identity-provider 429 or 5xx was treated as refused credentials | High: a short provider outage stopped all referrals although Primero was healthy | A short provider outage paused all sending for 30 minutes | `connectors/auth.py`, with tests |
 | A referral without `consent.obtained_from` was refused | Medium: valid referrals were wrongly refused | Agents had to fill a field the consent rules do not need | `serializers.py`, `submission.py`, with tests |
 | The generic REST connector's read-back named every sent field as not saved, not only the ones the destination dropped | Low: misleading detail, and the connector is not used by the Lesotho route | A misleading Needs Action detail | `connectors/rest.py`, with tests |

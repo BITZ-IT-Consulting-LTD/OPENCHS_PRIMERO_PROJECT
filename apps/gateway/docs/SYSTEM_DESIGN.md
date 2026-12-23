@@ -2071,6 +2071,15 @@ All thresholds are configurable. Every alert is de-duplicated per `dedup_key` an
 | `backlog_draining` | Informational: an outage ended and *n* operations are queued for delivery; resolved when the drain finishes |
 | `config_drift` | Drift check failed |
 | `audit_chain_broken` | Verify job fails |
+| `needs_action` | One operation enters `needs_action`; resolved when it leaves that state |
+| `auth_failures` | Failed OPENCHS client authentications reach `PRIMERO_AUTH_FAIL_ALERT_THRESHOLD` within `PRIMERO_AUTH_FAIL_WINDOW_MINUTES` |
+| `admin_login` | Failed admin sign-ins reach the same threshold within the same window |
+| `destination_configuration` | A destination's connection settings or named secret variables cannot build a connector; its sending is held |
+| `source_configuration`, `route_configuration`, `route_mapping_configuration` | A source, route or route mapping is incomplete or invalid, so referrals for it cannot be routed |
+| `reference_configuration` | An OPENCHS reference connection cannot be used (settings or credential variable) |
+| `reference_drift` | A refreshed OPENCHS reference list no longer matches the approved one |
+| `rest_progress_unavailable` | Status polling of a REST destination fails |
+| `rest_progress_unmapped` | A REST destination reports a status the approved mapping does not translate |
 
 **Implementation notes (alerts).** Notifications go out when an alert opens (after the transaction commits) and when the evaluator finds an open alert not notified for `PRIMERO_ALERT_RENOTIFY_MINUTES`. `last_notified_at` is set only when at least one channel accepted the message; if all fail, the next evaluation retries. A "Resolved" message goes to the same channels when an alert that was notified clears, unless `PRIMERO_ALERT_NOTIFY_RESOLVED` is off; an alert that never reached a channel sends none. A message holds only `event` (`opened` or `resolved`), `kind`, `dedup_key`, `occurrences`, `opened_at`, `resolved_at`, `environment` and the admin link; a failed delivery is logged by error class and never raised. `circuit_open` is notified only after `PRIMERO_CIRCUIT_ALERT_MINUTES`; the 4 h and 24 h escalations are separate alerts (`circuit_open:4h`, `circuit_open:24h`). `worker_down` is raised per stale heartbeat row by a surviving worker; rows older than 24 h are purged. `operation_failed`, `needs_action` and `config_drift` are raised where they happen; per-operation alerts are resolved by the evaluator once the operation leaves that status. `backlog_draining` is opened by the outage recovery (§10.6) and resolved when the drain ends, not by the evaluator; `audit_chain_broken` is raised and resolved by the audit chain verification, which the scheduler runs once a day and `primero_check --audit` runs on demand.
 

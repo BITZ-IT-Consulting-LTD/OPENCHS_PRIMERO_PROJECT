@@ -1,0 +1,73 @@
+# Defects found and fixed while producing the D3 evidence, rendered into docs/evidence/D3_TEST_REPORT.md.
+# Source: docs/KNOWN_GAPS.md section 8. Each defect has a regression test that fails without the fix.
+#
+# severity:  Critical | High | Medium | Low
+#   Critical  child data lost, duplicated or disclosed
+#   High      referrals delayed or blocked for everyone
+#   Medium    a valid request refused or a wrong error, with a workaround
+#   Low       a misleading message or wasted work, no effect on delivery
+# status:    fixed | open
+# fix_commit: the commit that fixed the defect, with its regression test; "open" while unfixed.
+
+defects:
+  - id: DEF-01
+    title: Unicode digits (such as "²") passed the number checks on the feed limit, the Content-Length header and Primero's Retry-After
+    severity: Medium
+    severity_rationale: A 500 error instead of a 400, or a crash reading a Primero reply; no data was lost or exposed.
+    found_by:
+      - primero/tests/test_status_feed.py::test_invalid_limit_is_a_400
+      - primero/tests/test_input_limits.py::test_a_non_ascii_declared_length_is_not_a_server_error
+      - primero/tests/test_client.py::test_retry_after_reads_only_plain_seconds
+    fix: primero/services/queries.py, primero/api/middleware.py, primero/connectors/primero/client/http.py
+    fix_commit: 3ce0a09
+    status: fixed
+
+  - id: DEF-02
+    title: An identity-provider 429 or 5xx was treated as refused credentials
+    severity: High
+    severity_rationale: A short provider outage paused all sending for 30 minutes, delaying every referral.
+    found_by:
+      - primero/tests/test_auth_modes.py::test_provider_outage_is_transient_and_does_not_pause
+    fix: primero/connectors/auth.py
+    fix_commit: 5aa8180
+    status: fixed
+
+  - id: DEF-03
+    title: A token living 60 seconds or less was renewed on every request in the Primero identity-provider mode
+    severity: Low
+    severity_rationale: One extra token request per call; delivery was unaffected.
+    found_by:
+      - primero/tests/test_auth_modes.py::test_a_short_lived_token_is_renewed_at_half_its_life_not_on_every_request
+    fix: primero/connectors/auth.py
+    fix_commit: 5aa8180
+    status: fixed
+
+  - id: DEF-04
+    title: REST schema uploads with a non-finite number or a YAML alias got the generic "valid JSON or YAML" message
+    severity: Low
+    severity_rationale: The specific reason was hidden from the operator; the upload was refused correctly.
+    found_by:
+      - primero/tests/test_rest_schema.py
+    fix: primero/connectors/rest_schema.py
+    fix_commit: dcab7dd
+    status: fixed
+
+  - id: DEF-05
+    title: The generic REST connector's read-back named every sent field as not saved, not only the ones the destination dropped
+    severity: Low
+    severity_rationale: A misleading Needs Action detail on a connector the Lesotho route does not use.
+    found_by:
+      - primero/tests/test_rest_connector_edges.py
+    fix: primero/connectors/rest.py
+    fix_commit: dcab7dd
+    status: fixed
+
+  - id: DEF-06
+    title: A referral without consent.obtained_from was refused
+    severity: Medium
+    severity_rationale: Agents had to fill a field the consent rules do not need, which invites a made-up value; a workaround existed.
+    found_by:
+      - primero/tests/test_consent.py::test_consent_obtained_from_is_optional
+    fix: primero/api/serializers.py, primero/services/submission.py
+    fix_commit: 28db9aa
+    status: fixed

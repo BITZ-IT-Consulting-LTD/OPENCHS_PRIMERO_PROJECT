@@ -1,6 +1,6 @@
 # D3 test evidence
 
-Test data and results for each scenario in the D3 evidence request: referrals, consent, ABR ID,
+Test data and results for each scenario in the D3 evidence request (the security results are summarised for the Ministry in [SECURITY_TEST_REPORT.md](../SECURITY_TEST_REPORT.md)): referrals, consent, ABR ID,
 mapping, updates, failures, duplicates and security. All data here is synthetic. No real child, case,
 address or credential appears in any file.
 
@@ -9,6 +9,8 @@ address or credential appears in any file.
 | [scenarios.yaml](scenarios.yaml) | The catalogue: each scenario's ID, title, input files, the issues and criteria it covers, its test, and the existing tests that support it |
 | [test-data/](test-data/) | The input of each scenario: a full request body, named `<scenario>_<case>.json` (`.update.json` and `.consent.json` for the other endpoints) |
 | [D3_TEST_REPORT.md](D3_TEST_REPORT.md) | The generated report: run date, code version, environment, and for each scenario the input, steps, expected and actual result |
+| [defects.yaml](defects.yaml) | The defects found while producing the evidence: severity with its reason, the test that found each, the fix and the status. Rendered in the report |
+| [SYNTHETIC_DATASET.md](SYNTHETIC_DATASET.md) | The rules of the approved synthetic dataset (S-08), checked on every test run |
 | [lesotho-results.yaml](lesotho-results.yaml) | The status of each scenario on the Lesotho system (level 3): run, not run with the reason, or simulated only with the reason |
 | `../../primero/tests/test_d3_scenarios.py` | One end-to-end test per scenario, marked `@pytest.mark.scenario("<ID>")`. Its docstring holds the steps and the expected result printed in the report |
 
@@ -16,7 +18,7 @@ address or credential appears in any file.
 
 | Level | Where | Status |
 |---|---|---|
-| 2: simulated integration | The gateway against its mock Primero API v2, in the test suite and in CI | All 35 scenarios |
+| 2: simulated integration | The gateway against its mock Primero API v2, in the test suite and in CI | All 37 scenarios |
 | 3: Lesotho | The gateway against the Lesotho CPIMS+ test system | Not run yet: waiting for the integration account and the approved mapping ([KNOWN_GAPS.md](../KNOWN_GAPS.md) section 5) |
 
 ## Regenerate the report
@@ -24,8 +26,11 @@ address or credential appears in any file.
 Inside the gateway container (it needs the test database), after committing:
 
 ```bash
-docker compose exec backend python scripts/evidence_report.py --code-version "$(git rev-parse --short HEAD)"
+docker compose exec backend python scripts/evidence_report.py --code-version "$(git rev-parse --short HEAD)" --tester "Automated test suite (pytest)"
 ```
+
+`--tester` names who ran the tests and is printed on every scenario; without it the report says
+"Automated test suite (pytest)". The report also lists the defects from `defects.yaml`.
 
 The script runs every scenario test and its supporting tests, then rewrites `D3_TEST_REPORT.md`. Never
 edit the report by hand. A failing test appears as **Failed**, with the failure in the report, and a

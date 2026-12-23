@@ -2,7 +2,8 @@
 
 The JSON files here use synthetic records. `create_referral.json` uses the existing
 OPENCHS envelope. `generic_create.json` uses a generic envelope for a route named
-`training-intake`. Match the file's route code to the selected route and use the
+`training-intake`. `record_consent.json` and `send_update.json` are synthetic bodies for
+Record Consent and Send Update ([API guide](../API_GUIDE.md) §8 and §6). Match the file's route code to the selected route and use the
 route's field and consent requirements. Wrap a source export in that Create Referral
 envelope before testing it. A raw Primero case export is the source for the sample
 `case` object.
