@@ -5,13 +5,14 @@ catalogue (`scenarios.yaml`), the tests or the Lesotho results file and run the 
 
 | | |
 |---|---|
-| Run date | 2026-12-22 13:32 UTC |
-| Code version | `32f1e89` |
+| Run date | 2026-12-23 22:51 UTC |
+| Code version | `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment (mock results) | Mock Primero API v2 (in-process), PostgreSQL 16, gateway test settings: evidence level 2 |
 | Test data | Synthetic only: `docs/evidence/test-data/` (no real child, case, person or system) |
-| Scenarios | 35: 35 passed, 0 failed, 0 skipped, 0 not run (mock) |
-| Tests run for these scenarios | 92 test functions, 111 test cases |
-| Lesotho (level 3) | 31 not run, 4 simulated only |
+| Scenarios | 37: 37 passed, 0 failed, 0 skipped, 0 not run (mock) |
+| Tests run for these scenarios | 97 test functions, 163 test cases |
+| Lesotho (level 3) | 33 not run, 4 simulated only |
 
 **Evidence levels.** Level 2 results come from the mock Primero API, built from the Primero v2.16
 source and documentation, with faults injected on purpose. They prove the gateway's behaviour, not
@@ -41,6 +42,7 @@ Lesotho run is shown as simulated only, with its reason.
 | MAP-03 | Every sex value, including unmapped | Passed | not run | #38 |
 | MAP-04 | Every service, including inactive and unknown | Passed | not run | #30, #38, #70 |
 | MAP-05 | Unmapped values are never sent | Passed (+1/1 supporting) | not run | #38, R-003 |
+| MAP-06 | Supporting-material indicator is never sent | Passed | not run | #38, SCOPE-003 |
 | UPD-01 | Extra information | Passed (+2/2 supporting) | not run | #34, #40, AC-12 |
 | UPD-02 | Completing a partial referral | Passed (+2/2 supporting) | not run | #34, #40 |
 | UPD-03 | Correction | Passed (+1/1 supporting) | not run | #34, #40, F-19 |
@@ -58,6 +60,7 @@ Lesotho run is shown as simulated only, with its reason.
 | SEC-03 | Invalid certificate and old TLS | Passed (+1/1 supporting) | simulated only | #37, S-05 |
 | SEC-04 | Unauthorised access | Passed (+3/3 supporting) | not run | #44, AC-15 |
 | SEC-05 | Logs with no child details | Passed (+3/3 supporting) | not run | #43, S-03, AC-06 |
+| SEC-06 | Only the approved synthetic dataset | Passed (+3/3 supporting) | not run | #46, S-08, DSR-11 |
 
 ## Referrals
 
@@ -69,9 +72,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | POST REF-01_complete.json to /referrals; run the worker; GET /operations/{id}. |
 | Expected | 202 queued; one CPIMS+ case created with the mapped fields; the referral made to the service's recipient; the case UUID and display ID stored; the encrypted payload deleted; status Delivered. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_ref_01_complete_referral_creates_one_case_and_stores_its_uuid` (0.6 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_ref_01_complete_referral_creates_one_case_and_stores_its_uuid` (1.7 s) |
 | Supporting tests | `test_referral_is_delivered_end_to_end` (Passed)<br>`test_create_referral_is_accepted_and_queued` (Passed)<br>`test_payload_is_encrypted_at_rest` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -83,9 +87,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | POST REF-02_missing_narrative.json (no narrative); POST REF-02_missing_information.json (narrative present; no child name, sex or age). |
 | Expected | The first is refused (422 case.narrative required); the second is refused listing every missing child field by path in one answer; no referral, no operation and no call to Primero. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_ref_02_missing_information_is_refused_with_every_issue_and_nothing_stored` (0.3 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_ref_02_missing_information_is_refused_with_every_issue_and_nothing_stored` (1.4 s) |
 | Note | A structural problem such as a missing narrative is reported on its own, before the field checks. |
 | Supporting tests | `test_a_blank_child_name_is_a_required_issue_never_a_crash_or_a_made_up_name` (Passed)<br>`test_validation_error_creates_nothing_so_a_corrected_resend_works` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
@@ -98,9 +103,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | POST REF-03_emergency.json (emergency, only the child's first name, sex and narrative). |
 | Expected | Accepted under the emergency profile; delivered; the emergency flag stored on the referral and in the audit; nothing invented for the missing age, location or category. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_ref_03_emergency_referral_with_minimum_data_is_delivered` (0.6 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_ref_03_emergency_referral_with_minimum_data_is_delivered` (2.0 s) |
 | Supporting tests | `test_create_records_decision_and_audit` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -112,9 +118,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | POST REF-04_partial.json (partial, only the child's first name and sex). |
 | Expected | Accepted under the partial profile; delivered; the referral marked partial and the missing standard fields recorded by name (never value) in the audit for a later complete_partial. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_ref_04_partial_referral_is_delivered_and_the_gaps_recorded` (0.6 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_ref_04_partial_referral_is_delivered_and_the_gaps_recorded` (2.1 s) |
 | Supporting tests | `test_partial_referral_uses_relaxed_profile_and_records_missing` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -126,9 +133,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | POST REF-05_anonymous_reporter.json (reporter_anonymous true, a reporter phone present). |
 | Expected | Delivered; the CPIMS+ case has no reporter field; the phone is in no audit event. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_ref_05_anonymous_reporter_details_never_leave_the_gateway` (0.6 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_ref_05_anonymous_reporter_details_never_leave_the_gateway` (1.9 s) |
 | Supporting tests | `test_anonymous_reporter_details_are_never_sent` (Passed)<br>`test_reporter_rule_without_anonymity_guard_is_refused` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -142,9 +150,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | POST CON-01_given.json (consent given, basis consent). |
 | Expected | Delivered; consent for services and disclosure set, lawful basis consent; no override sent. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_con_01_consent_given_is_sent_and_recorded` (0.6 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_con_01_consent_given_is_sent_and_recorded` (1.7 s) |
 | Supporting tests | `test_create_records_decision_and_audit` (Passed)<br>`test_consent_overridden_false_when_consent_given` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -156,9 +165,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | POST CON-02_declined.json (declined, basis consent); then POST CON-02_declined_vital_interests.json (declined, basis vital_interests, supervisor named). |
 | Expected | The first is refused (422 consent_not_given) and nothing is stored; the second is delivered with the override sent to Primero and the authorising supervisor recorded. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_con_02_declined_consent_needs_a_supervisor_authorised_basis` (0.6 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_con_02_declined_consent_needs_a_supervisor_authorised_basis` (1.9 s) |
 | Supporting tests | `test_vital_interests_records_authoriser_and_override` (Passed)<br>`test_inconsistent_consent_is_422` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -170,9 +180,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | POST CON-03_withdrawn.json; then deliver CON-01_given.json, POST CON-03_withdraw_after_referral.consent.json to /referrals/{ref}/consent and POST UPD-01_extra_information.update.json. |
 | Expected | The withdrawn referral is refused (422); after withdrawal the update is refused (422 consent_withdrawn); the CPIMS+ case, the referral and its history are kept. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_con_03_withdrawn_consent_blocks_referral_and_stops_updates_without_deleting` (0.6 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_con_03_withdrawn_consent_blocks_referral_and_stops_updates_without_deleting` (1.8 s) |
 | Supporting tests | `test_withdrawal_refuses_updates_and_audits` (Passed)<br>`test_withdrawal_cancels_queued_updates_but_not_sent_ones` (Passed)<br>`test_worker_cancels_create_when_consent_withdrawn_before_sending` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -184,9 +195,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | POST CON-04_not_obtainable.json (basis consent); then POST CON-04_not_obtainable_vital_interests.json (basis vital_interests, supervisor named, no obtained_from). |
 | Expected | The first is refused (422 consent_not_given); the second is delivered with the override. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_con_04_not_obtainable_consent_needs_a_supervisor_authorised_basis` (0.6 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_con_04_not_obtainable_consent_needs_a_supervisor_authorised_basis` (1.7 s) |
 | Supporting tests | `test_consent_obtained_from_is_optional` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -200,9 +212,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | POST ABR-01_blank.json (abr_id ""). |
 | Expected | Delivered; no ABR field on the CPIMS+ case (never a placeholder). |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_abr_01_blank_abr_id_is_accepted_and_nothing_is_sent` (0.6 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_abr_01_blank_abr_id_is_accepted_and_nothing_is_sent` (1.6 s) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
 ### ABR-02: ABR ID valid
@@ -213,9 +226,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | POST ABR-02_valid.json (abr_id 123456100001). |
 | Expected | Delivered; the ABR field holds exactly 123456100001; the value is in no audit event. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_abr_02_valid_abr_id_is_sent_unchanged` (0.6 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_abr_02_valid_abr_id_is_sent_unchanged` (1.7 s) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
 ### ABR-03: ABR ID invalid
@@ -226,9 +240,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | POST ABR-03_invalid.json (abr_id 12345). |
 | Expected | 422 with referral.abr_id invalid_abr_id; nothing stored, nothing sent. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_abr_03_invalid_abr_id_is_refused` (0.3 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_abr_03_invalid_abr_id_is_refused` (1.0 s) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
 ### ABR-04: ABR ID starting with 0 (zero kept in CPIMS+)
@@ -239,9 +254,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | POST ABR-04_leading_zero.json (abr_id 012345200001). |
 | Expected | Delivered; the ABR field in CPIMS+ is the string 012345200001 with the leading zero. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_abr_04_leading_zero_is_kept_in_cpims` (0.6 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_abr_04_leading_zero_is_kept_in_cpims` (1.6 s) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
 ## Mapping
@@ -254,9 +270,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | For every row of the protection-concern table, and for an unknown code, POST REF-01_complete.json to /referrals/validate with cat_id_1 set to that code; deliver one approved row. |
 | Expected | Approved rows map to their CPIMS+ protection concern; unapproved and unknown codes are refused as unmapped_value on case.cat_id_1 (never a guessed code). |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_map_01_every_case_category_maps_or_is_held` (0.6 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_map_01_every_case_category_maps_or_is_held` (1.7 s) |
 | Supporting tests | `test_fallback_applies_to_single_lookups` (Passed)<br>`test_other_specify_is_filled_only_when_the_concern_is_other` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -268,9 +285,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | For every row of the location table, and for an unknown code, validate REF-01_complete.json with contact_location_id_2 set to that code. |
 | Expected | Mapped codes are valid; an unknown code is unmapped_value on the location path. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_map_02_every_location_maps_or_is_held` (0.3 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_map_02_every_location_maps_or_is_held` (1.1 s) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
 ### MAP-03: Every sex value, including unmapped
@@ -281,9 +299,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | For every row of the sex table, and for an unknown code, validate REF-01_complete.json with contact_sex_id set to that code; deliver code 121. |
 | Expected | 121 maps to male and 122 to female; an unknown code is unmapped_value. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_map_03_every_sex_value_maps_or_is_held` (0.6 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_map_03_every_sex_value_maps_or_is_held` (1.5 s) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
 ### MAP-04: Every service, including inactive and unknown
@@ -294,9 +313,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | GET /services; for every service, and an unknown code, validate REF-01_complete.json with that service_code; deliver each active service. |
 | Expected | Each active service is referred to its configured recipient; an inactive or unknown service is refused (field code inactive, error service_inactive). |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_map_04_every_service_is_routed_or_refused` (1.4 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_map_04_every_service_is_routed_or_refused` (2.8 s) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
 ### MAP-05: Unmapped values are never sent
@@ -307,10 +327,25 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | POST REF-01_complete.json to /referrals with an unknown category, sex and location. |
 | Expected | 422 naming each unmapped path; no referral stored and no call to Primero. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_map_05_unmapped_value_is_never_sent` (0.3 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_map_05_unmapped_value_is_never_sent` (1.2 s) |
 | Supporting tests | `test_never_send_content_can_not_be_sent` (Passed) |
+| Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
+
+### MAP-06: Supporting-material indicator is never sent
+
+| | |
+|---|---|
+| Input data | [`REF-01_complete.json`](test-data/REF-01_complete.json) |
+| Steps | POST REF-01_complete.json with a supporting-material indicator added under several names in the referral, the case and the child; run the worker; read what Primero holds and every body the gateway sent. |
+| Expected | Delivered; no field named for supporting material, and none of the values sent under those names, reaches Primero; the shipped mappings keep the indicator switched off (SCOPE-003 is not decided). |
+| Actual (mock) | As expected: every assertion of the expected result held. |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
+| Environment | Mock Primero (level 2) |
+| Test | `primero/tests/test_d3_scenarios.py::test_map_06_the_supporting_material_indicator_is_never_sent` (1.6 s) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
 ## Updates
@@ -323,9 +358,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | Deliver REF-01; POST UPD-01_extra_information.update.json to /referrals/{ref}/updates; run the worker. |
 | Expected | 202; the note is appended to the same CPIMS+ case; still one case and one referral. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_upd_01_extra_information_is_added_to_the_same_case` (0.8 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_upd_01_extra_information_is_added_to_the_same_case` (1.8 s) |
 | Supporting tests | `test_update_is_delivered_and_note_is_appended` (Passed)<br>`test_update_waits_for_an_undelivered_create` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -337,9 +373,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | Deliver REF-04_partial.json; POST UPD-02_complete_partial.update.json; run the worker. |
 | Expected | The missing surname, age, location and category are filled on the same case; the referral is no longer partial; still one case. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_upd_02_completing_a_partial_referral_fills_the_same_case` (0.7 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_upd_02_completing_a_partial_referral_fills_the_same_case` (2.0 s) |
 | Supporting tests | `test_complete_partial_keeps_what_a_ministry_user_entered` (Passed)<br>`test_complete_partial_fills_empty_targets_and_notes` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -351,9 +388,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | POST UPD-03_correction_without_reason.update.json; then UPD-03_correction.update.json; run the worker. |
 | Expected | Without a reason, 422 update.reason required; with a reason, the correction note and the corrected information are appended to the same case; earlier notes are kept. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_upd_03_correction_needs_a_reason_and_keeps_the_history` (0.8 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_upd_03_correction_needs_a_reason_and_keeps_the_history` (1.8 s) |
 | Supporting tests | `test_correction_may_overwrite_with_its_reason` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -365,9 +403,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | POST UPD-04_re_referral.update.json to /referrals/{ref}/updates. |
 | Expected | 422 update.type not_supported; nothing queued or sent; no second case. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_upd_04_re_referral_is_refused_until_it_is_built` (0.6 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_upd_04_re_referral_is_refused_until_it_is_built` (1.7 s) |
 | Known gap | Re-referral is not built; the gateway refuses it until its rules are agreed (KNOWN_GAPS.md). |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -381,9 +420,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | Point the worker at an address where Primero does not answer (connection refused); POST REF-01; run the worker; bring Primero back; run the worker when the retry is due. |
 | Expected | The referral is accepted (202) while Primero is down and waits as Queued with a retry scheduled; nothing reaches Primero; after recovery it is delivered once. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_fail_01_primero_down_queues_the_referral_and_delivers_it_after_recovery` (0.6 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_fail_01_primero_down_queues_the_referral_and_delivers_it_after_recovery` (1.7 s) |
 | Supporting tests | `test_retry_wait_operations_get_their_full_budget` (Passed)<br>`test_transient_failures_of_the_streak_are_requeued_and_audited` (Passed)<br>`test_transient_failure_retries_on_schedule` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -395,9 +435,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | POST REF-01 with no worker running; discard the worker (restart); start a new worker. |
 | Expected | The referral was saved before sending (status Queued, payload encrypted in PostgreSQL) and the new worker delivers it once. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_fail_02_queued_referral_survives_a_gateway_restart` (0.6 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_fail_02_queued_referral_survives_a_gateway_restart` (1.6 s) |
 | Supporting tests | `test_run_installs_signal_handlers_and_exits_when_stopped` (Passed)<br>`test_repeated_crashes_park_the_operation` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -409,9 +450,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | The mock stalls past the read timeout without saving; POST REF-01; run the worker; restore; run the worker again. |
 | Expected | The first attempt is Unresolved (uncertain), not resent blindly; the next run looks the case up, finds none, sends once; exactly one CPIMS+ case. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_fail_03_timeout_before_commit_is_checked_then_sent_once` (1.7 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_fail_03_timeout_before_commit_is_checked_then_sent_once` (2.7 s) |
 | Supporting tests | `test_timeout_before_commit_is_resent_after_check` (Passed)<br>`test_timeout_before_commit_is_uncertain_and_case_absent` (Passed) |
 | Lesotho (level 3) | simulated only. A timeout before Primero saves cannot be forced on the shared test system; mock evidence only. |
 
@@ -423,9 +465,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | The mock saves the case and then loses the reply; POST REF-01; run the worker; restore; run again. |
 | Expected | Unresolved after the lost reply; reconciliation finds the case by its UUID and continues; exactly one CPIMS+ case and one referral. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_fail_04_lost_reply_is_reconciled_without_a_second_case` (1.5 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_fail_04_lost_reply_is_reconciled_without_a_second_case` (2.6 s) |
 | Supporting tests | `test_lost_response_is_reconciled_without_a_second_case` (Passed)<br>`test_lost_create_response_does_not_double_case_or_referral` (Passed)<br>`test_refer_response_lost_is_reconciled_not_resent` (Passed) |
 | Lesotho (level 3) | simulated only. A reply lost after Primero saves needs fault injection between gateway and Primero (proxy); mock evidence only. |
 
@@ -437,9 +480,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | The mock answers 422 on name_first; POST REF-01; run the worker twice. |
 | Expected | Status Needs Action naming the field; no retry is scheduled or used; nothing created. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_fail_05_rejected_data_needs_action_and_is_not_retried` (0.4 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_fail_05_rejected_data_needs_action_and_is_not_retried` (1.3 s) |
 | Supporting tests | `test_refused_update_needs_action` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -451,9 +495,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | The mock answers 429 on every call; POST REF-01; run the worker until the retry budget is used; restore; an operator retries with a reason code; run the worker. |
 | Expected | After the configured retries the status is Failed and an alert is raised (no case content); the manual retry is recorded with user and reason, checks for an existing case first and delivers once. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_fail_06_retries_used_up_fails_alerts_and_allows_a_safe_manual_retry` (0.9 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_fail_06_retries_used_up_fails_alerts_and_allows_a_safe_manual_retry` (1.9 s) |
 | Supporting tests | `test_retry_budget_exhausted_marks_failed` (Passed)<br>`test_retried_operation_is_delivered_by_the_worker` (Passed)<br>`test_reason_code_is_required_and_fixed` (Passed)<br>`test_retry_needs_action_after_uncertain_attempt_reconciles_first` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -467,9 +512,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | POST REF-01 twice with the same Idempotency-Key; POST it again with a new key; run the worker. |
 | Expected | The repeat returns the same body (200); the new key is refused as duplicate_referral (409); one operation and one CPIMS+ case. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_dup_01_the_same_request_sent_twice_makes_one_case` (0.6 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_dup_01_the_same_request_sent_twice_makes_one_case` (1.6 s) |
 | Supporting tests | `test_replay_returns_same_body_without_new_work` (Passed)<br>`test_concurrent_submissions_with_the_same_idempotency_key_make_one_operation` (Passed)<br>`test_duplicate_submissions_deliver_one_case_and_one_referral` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -481,9 +527,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | POST REF-01; start two workers at the same moment on the same queue. |
 | Expected | Only one claims the operation (row lock and lease); one CPIMS+ case and one referral. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_dup_02_two_workers_picking_up_the_same_item_send_it_once` (0.6 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_dup_02_two_workers_picking_up_the_same_item_send_it_once` (1.5 s) |
 | Supporting tests | `test_two_workers_racing_for_one_operation_only_one_claims_it` (Passed)<br>`test_four_workers_run_creates_and_updates_without_duplicates` (Passed)<br>`test_two_workers_with_lease_expiry_never_double_refer` (Passed) |
 | Lesotho (level 3) | simulated only. Two workers racing for one item is a gateway-internal property; it does not depend on Primero. |
 
@@ -497,9 +544,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | Session login; the mock expires the session after 2 calls; POST REF-01; run the worker. |
 | Expected | The gateway logs in again once and completes the delivery; no endless loop; one case. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_sec_01_expired_login_is_renewed_once_while_sending` (1.1 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_sec_01_expired_login_is_renewed_once_while_sending` (2.1 s) |
 | Supporting tests | `test_session_mode_relogs_in_once_when_the_session_expires` (Passed)<br>`test_idp_mode_fetches_a_bearer_token_and_refetches_once_on_401` (Passed)<br>`test_unauthorized_always_raises_auth_error` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -511,9 +559,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | The mock refuses the integration account (403) on every call; POST REF-01; run the worker. |
 | Expected | Needs Action with the refusal recorded; not retried; nothing created. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_sec_02_limited_account_refusal_needs_action_and_is_not_retried` (0.3 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_sec_02_limited_account_refusal_needs_action_and_is_not_retried` (1.1 s) |
 | Supporting tests | `test_case_outside_the_role_scope_is_403_and_a_missing_case_is_404` (Passed)<br>`test_unwritable_field_is_silently_dropped` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -521,13 +570,14 @@ Lesotho run is shown as simulated only, with its reason.
 
 | | |
 |---|---|
-| Input data | none (local TLS server) |
+| Input data | none (a local TLS server) |
 | Steps | Run an HTTPS server with a self-signed certificate; call it with the gateway's Primero HTTP client using the system trust store; call it again trusting that certificate; serve TLS 1.1 only. |
 | Expected | The untrusted certificate is refused before any request is sent; the trusted one works (control); a server limited to TLS 1.1 is refused (the client requires TLS 1.2 or later). |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_sec_03_untrusted_certificate_and_old_tls_are_refused` (1.3 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_sec_03_untrusted_certificate_and_old_tls_are_refused` (2.2 s) |
 | Supporting tests | `test_rest_and_primero_deliver_client_certificate_over_verified_tls` (Passed) |
 | Lesotho (level 3) | simulated only. The Lesotho system presents a valid public certificate. The refusal of an untrusted certificate and of TLS older than 1.2 is shown against a local test server; the TLS version used on Lesotho is recorded with the first authenticated call (#22). |
 
@@ -539,9 +589,10 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | Deliver nothing; call the inbound API with no key, a made-up key and another client's key; open the admin queue as a staff user outside the operator group. |
 | Expected | 401 without or with a wrong key; another client's referral answers 404; the admin queue is refused (403); no referral content in any answer. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_sec_04_unauthorised_callers_get_nothing` (0.5 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_sec_04_unauthorised_callers_get_nothing` (1.5 s) |
 | Supporting tests | `test_missing_or_wrong_key_is_unauthenticated` (Passed)<br>`test_revoked_and_rotated_keys_stop_working` (Passed)<br>`test_staff_outside_operator_group_is_refused` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
 
@@ -553,17 +604,48 @@ Lesotho run is shown as simulated only, with its reason.
 | Steps | Capture every log record at DEBUG; deliver ABR-02_valid.json and send UPD-01; read the audit log. |
 | Expected | No log line and no audit event contains the child's name, the narrative, the reporter phone, the ABR ID or the client key; the audit hash chain verifies. |
 | Actual (mock) | As expected: every assertion of the expected result held. |
-| Date / code version | 2026-12-22 / `32f1e89` |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
 | Environment | Mock Primero (level 2) |
-| Test | `primero/tests/test_d3_scenarios.py::test_sec_05_logs_and_audit_hold_no_child_details` (0.7 s) |
+| Test | `primero/tests/test_d3_scenarios.py::test_sec_05_logs_and_audit_hold_no_child_details` (1.7 s) |
 | Supporting tests | `test_redaction_removes_secrets_and_content` (Passed)<br>`test_secrets_in_messages_and_extras_are_masked` (Passed)<br>`test_no_case_content_in_messages` (Passed) |
 | Lesotho (level 3) | not run. Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account. |
+
+### SEC-06: Only the approved synthetic dataset
+
+| | |
+|---|---|
+| Input data | every file in test-data/ and ../examples/ ([rules](SYNTHETIC_DATASET.md)) |
+| Steps | Read every JSON request body in docs/evidence/test-data and docs/examples; check each field against the dataset rules (docs/evidence/SYNTHETIC_DATASET.md); then feed a real-looking name, phone number, address, identifier and narrative to the same rules. |
+| Expected | Every file follows the rules; each real-looking value is refused, naming the field path and the rule and never the value. |
+| Actual (mock) | As expected: every assertion of the expected result held. |
+| Date / code version | 2026-12-23 / `577130e` |
+| Tester | Automated test suite (pytest) |
+| Environment | Mock Primero (level 2) |
+| Test | `primero/tests/test_d3_scenarios.py::test_sec_06_only_the_approved_synthetic_dataset_is_in_the_evidence_data` (1.2 s) |
+| Supporting tests | `test_every_file_follows_the_dataset_rules` (Passed)<br>`test_a_real_looking_value_breaks_its_rule` (Passed)<br>`test_a_field_that_is_not_on_the_approved_list_is_refused` (Passed) |
+| Lesotho (level 3) | not run. The check on Lesotho is that only the approved synthetic dataset is loaded in the joint test environment. It waits on the Ministry's approval of the dataset (docs/evidence/SYNTHETIC_DATASET.md) and on the integration account (#22, #37). |
 
 ## Failed tests and scenarios not tested
 
 - Mock (level 2): none. Every scenario test and every supporting test passed in this run.
-- Lesotho (level 3), not run yet: REF-01, REF-02, REF-03, REF-04, REF-05, CON-01, CON-02, CON-03, CON-04, ABR-01, ABR-02, ABR-03, ABR-04, MAP-01, MAP-02, MAP-03, MAP-04, MAP-05, UPD-01, UPD-02, UPD-03, UPD-04, FAIL-01, FAIL-02, FAIL-05, FAIL-06, DUP-01, SEC-01, SEC-02, SEC-04, SEC-05. Reason: Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account.
+- Lesotho (level 3), not run yet: REF-01, REF-02, REF-03, REF-04, REF-05, CON-01, CON-02, CON-03, CON-04, ABR-01, ABR-02, ABR-03, ABR-04, MAP-01, MAP-02, MAP-03, MAP-04, MAP-05, MAP-06, UPD-01, UPD-02, UPD-03, UPD-04, FAIL-01, FAIL-02, FAIL-05, FAIL-06, DUP-01, SEC-01, SEC-02, SEC-04, SEC-05, SEC-06. Reason: Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal caseworker login, which is not suitable evidence for the integration account.
 - Lesotho (level 3), simulated only: FAIL-03, FAIL-04, DUP-02, SEC-03 (reasons in each scenario above).
+
+## Defects
+
+Defects found while producing this evidence. Each has a regression test that fails without its fix.
+
+6 found: 1 High, 2 Medium, 3 Low; 0 open.
+
+| ID | Defect | Severity | Why this severity | Found by | Fix | Status |
+|---|---|---|---|---|---|---|
+| DEF-01 | Unicode digits (such as "²") passed the number checks on the feed limit, the Content-Length header and Primero's Retry-After | Medium | A 500 error instead of a 400, or a crash reading a Primero reply; no data was lost or exposed. | `primero/tests/test_status_feed.py::test_invalid_limit_is_a_400`<br>`primero/tests/test_input_limits.py::test_a_non_ascii_declared_length_is_not_a_server_error`<br>`primero/tests/test_client.py::test_retry_after_reads_only_plain_seconds` | `primero/services/queries.py, primero/api/middleware.py, primero/connectors/primero/client/http.py` (3ce0a09) | Fixed |
+| DEF-02 | An identity-provider 429 or 5xx was treated as refused credentials | High | A short provider outage paused all sending for 30 minutes, delaying every referral. | `primero/tests/test_auth_modes.py::test_provider_outage_is_transient_and_does_not_pause` | `primero/connectors/auth.py` (5aa8180) | Fixed |
+| DEF-03 | A token living 60 seconds or less was renewed on every request in the Primero identity-provider mode | Low | One extra token request per call; delivery was unaffected. | `primero/tests/test_auth_modes.py::test_a_short_lived_token_is_renewed_at_half_its_life_not_on_every_request` | `primero/connectors/auth.py` (5aa8180) | Fixed |
+| DEF-04 | REST schema uploads with a non-finite number or a YAML alias got the generic "valid JSON or YAML" message | Low | The specific reason was hidden from the operator; the upload was refused correctly. | `primero/tests/test_rest_schema.py` | `primero/connectors/rest_schema.py` (dcab7dd) | Fixed |
+| DEF-05 | The generic REST connector's read-back named every sent field as not saved, not only the ones the destination dropped | Low | A misleading Needs Action detail on a connector the Lesotho route does not use. | `primero/tests/test_rest_connector_edges.py` | `primero/connectors/rest.py` (dcab7dd) | Fixed |
+| DEF-06 | A referral without consent.obtained_from was refused | Medium | Agents had to fill a field the consent rules do not need, which invites a made-up value; a workaround existed. | `primero/tests/test_consent.py::test_consent_obtained_from_is_optional` | `primero/api/serializers.py, primero/services/submission.py` (28db9aa) | Fixed |
 
 ## How to repeat this run
 
