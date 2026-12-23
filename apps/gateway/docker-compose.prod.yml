@@ -8,6 +8,63 @@
 # nginx has a fixed address on the compose network, so set PRIMERO_TRUSTED_PROXY_IPS=172.28.10.2 in .env:
 # the gateway then reads the client address from X-Real-IP only when the request comes from nginx.
 
+# Secrets as files (Docker secrets). Each secret is mounted at /run/secrets/<name> and given to the gateway as
+# <NAME>_FILE; the plain <NAME> entry of .env is blanked here because a secret may have only one source (setting both
+# is a startup error, primero.E015). One trailing newline in the file is ignored.
+#
+#   mkdir -p deploy/secrets && chmod 700 deploy/secrets
+#   # then write one file per secret below (placeholders only here; never commit them), mode 0400/0440.
+#
+# Rotation without a restart works for the Primero credentials and for outbound credentials referenced by an
+# env name in a destination (name them <NAME> and mount <NAME>_FILE): replace the file's content (write a new
+# file and rename it over the old one) and the running worker uses it after a 401 or within
+# PRIMERO_CREDENTIAL_REFRESH_SECONDS (default 300). Empty the file or remove it to revoke: sending with the old
+# value stops. SECRET_KEY, DB_PASSWORD, PRIMERO_PAYLOAD_KEYS and the alert/metrics/email secrets are read when
+# the process starts: rotate them by replacing the file and restarting the service.
+# With a vault agent or Kubernetes, mount its output directory instead and point the same *_FILE variables at it.
+x-secret-environment: &secret-environment
+  SECRET_KEY: ""
+  SECRET_KEY_FILE: /run/secrets/gateway_secret_key
+  DB_PASSWORD: ""
+  DB_PASSWORD_FILE: /run/secrets/gateway_db_password
+  PRIMERO_USERNAME: ""
+  PRIMERO_USERNAME_FILE: /run/secrets/primero_username
+  PRIMERO_PASSWORD: ""
+  PRIMERO_PASSWORD_FILE: /run/secrets/primero_password
+  PRIMERO_PAYLOAD_KEYS: ""
+  PRIMERO_PAYLOAD_KEYS_FILE: /run/secrets/primero_payload_keys
+  PRIMERO_UUID_NAMESPACE: ""
+  PRIMERO_UUID_NAMESPACE_FILE: /run/secrets/primero_uuid_namespace
+  # Only when the matching feature is used (blank the plain entry the same way):
+  #   PRIMERO_BEARER_TOKEN_FILE, PRIMERO_IDP_CLIENT_SECRET_FILE, PRIMERO_ALERT_WEBHOOK_SECRET_FILE,
+  #   PRIMERO_METRICS_TOKEN_FILE, EMAIL_HOST_PASSWORD_FILE, OPENCHS_REFSET_TOKEN_FILE,
+  #   and <NAME>_FILE for every outbound credential name referenced by a destination.
+x-secrets: &gateway-secrets
+  - gateway_secret_key
+  - gateway_db_password
+  - primero_username
+  - primero_password
+  - primero_payload_keys
+  - primero_uuid_namespace
+
+secrets:
+  gateway_secret_key:
+    file: ${SECRETS_DIR:-./deploy/secrets}/gateway_secret_key
+  gateway_db_password:
+    file: ${SECRETS_DIR:-./deploy/secrets}/gateway_db_password
+  gateway_migrate_db_password:
+    file: ${SECRETS_DIR:-./deploy/secrets}/gateway_migrate_db_password
+  gateway_maint_db_password:
+    file: ${SECRETS_DIR:-./deploy/secrets}/gateway_maint_db_password
+  primero_username:
+    file: ${SECRETS_DIR:-./deploy/secrets}/primero_username
+  primero_password:
+    file: ${SECRETS_DIR:-./deploy/secrets}/primero_password
+  primero_payload_keys:
+    file: ${SECRETS_DIR:-./deploy/secrets}/primero_payload_keys
+  primero_uuid_namespace:
+    file: ${SECRETS_DIR:-./deploy/secrets}/primero_uuid_namespace
+
 networks:
   default:
     ipam:
@@ -16,9 +73,38 @@ networks:
 
 services:
   backend:
+    environment:
+      <<: *secret-environment
+      # Migrations run as DB_MIGRATE_USER (entrypoint.sh). With the bundled single-owner database remove the
+      # two DB_MIGRATE_PASSWORD* lines here and the gateway_migrate_db_password secret.
+      DB_MIGRATE_PASSWORD: ""
+      DB_MIGRATE_PASSWORD_FILE: /run/secrets/gateway_migrate_db_password
+    secrets:
+      - gateway_secret_key
+      - gateway_db_password
+      - gateway_migrate_db_password
+      - primero_username
+      - primero_password
+      - primero_payload_keys
+      - primero_uuid_namespace
     volumes:
       # collectstatic output, served by nginx (admin stylesheets).
       - staticfiles:/app/staticfiles
+
+  primero_worker:
+    environment:
+      <<: *secret-environment
+    secrets: *gateway-secrets
+
+  scheduler:
+    environment:
+      <<: *secret-environment
+    secrets: *gateway-secrets
+
+  callbacks:
+    environment:
+      <<: *secret-environment
+    secrets: *gateway-secrets
 
   nginx:
     image: nginx:1.27-alpine
@@ -52,7 +138,11 @@ services:
     environment:
       DB_HOST: db
       DB_USER: ${MAINT_DB_USER:-${DB_USER:-gateway}}
-      DB_PASSWORD: ${MAINT_DB_PASSWORD:-${DB_PASSWORD}}
+      # The purge role has its own password secret (gateway_maint_db_password).
+      SECRET_KEY: ""
+      SECRET_KEY_FILE: /run/secrets/gateway_secret_key
+      DB_PASSWORD: ""
+      DB_PASSWORD_FILE: /run/secrets/gateway_maint_db_password
       SKIP_MIGRATIONS: "1"
       DB_STATEMENT_TIMEOUT_MS: "1800000"
       DB_LOCK_TIMEOUT_MS: "30000"
@@ -61,6 +151,9 @@ services:
         condition: service_healthy
       backend:
         condition: service_started
+    secrets:
+      - gateway_secret_key
+      - gateway_maint_db_password
     command: ["sh", "deploy/maintenance.sh"]
     stop_grace_period: 30s
     restart: unless-stopped

@@ -9,6 +9,18 @@ from django.core.checks import Error, Tags, Warning, register
 
 
 @register(deploy=False)
+def secret_sources(app_configs, **kwargs):
+    """Every secret has at most one source, and a `NAME_FILE` can be read (primero.E015), in every environment.
+
+    Setting both `NAME` and `NAME_FILE`, or pointing `NAME_FILE` at a missing or unreadable file, stops
+    `manage.py check`. Messages name the variable only, never a value.
+    """
+    return [
+        Error(f"Invalid secret configuration: {text}.", id="primero.E015") for text in settings.SECRET_PROBLEMS.values()
+    ]
+
+
+@register(deploy=False)
 def lease_safety_margin(app_configs, **kwargs):
     """Lease and sweeper timing must leave room for a stalled worker (section 11.2), in every environment.
 
@@ -119,12 +131,14 @@ def outbound_connection_configuration(app_configs, databases=None, **kwargs):
             )
             for destination in destinations:
                 try:
-                    missing = configured_destination(destination).missing_secrets()
+                    config = configured_destination(destination)
+                    missing = config.missing_secrets()
                 except ValidationError:
                     problems.append(
                         Warning(f"Destination {destination.pk} has invalid outbound settings.", id="primero.E013")
                     )
                 else:
+                    problems.extend(_secret_problems(config.credential_names()))
                     if missing:
                         problems.append(
                             Warning(
@@ -140,6 +154,7 @@ def outbound_connection_configuration(app_configs, databases=None, **kwargs):
                 try:
                     _, config = configured_reference(reference)
                     missing = missing_env(config.auth_env_names())
+                    problems.extend(_secret_problems(config.auth_env_names()))
                 except ReferenceError:
                     problems.append(
                         Warning(
@@ -156,6 +171,17 @@ def outbound_connection_configuration(app_configs, databases=None, **kwargs):
                             )
                         )
     return problems
+
+
+def _secret_problems(names):
+    """An Error (primero.E015) for each variable among `names` whose `NAME` / `NAME_FILE` source is invalid."""
+    from gateway.secret_store import problem_with
+
+    return [
+        Error(f"Invalid secret configuration: {text}.", id="primero.E015")
+        for name in names
+        if (text := problem_with(name))
+    ]
 
 
 @register(deploy=False)

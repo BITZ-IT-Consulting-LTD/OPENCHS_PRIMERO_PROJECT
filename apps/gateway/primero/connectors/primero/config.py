@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import requests
 from django.conf import settings
 
+from gateway.secret_store import SecretError, read_secret
 from primero.connectors.auth import certificate_names, certificate_pair, missing_env, safe_text
 from primero.connectors.endpoint_policy import (
     configure_session,
@@ -108,6 +109,35 @@ class PrimeroConfig:
         """The variable names this destination needs that are unset."""
         return missing_env(self.credential_names())
 
+    def credential_source(self):
+        """A callable returning the current credential values of this destination, read from its variables.
+
+        Each name is read as `NAME` or `NAME_FILE` every time it is called, so a rotated secret file is
+        noticed; SecretError (a conflict or unreadable file) is raised for the authenticator to treat as revoked.
+        """
+        mode = self.auth_mode
+
+        def source() -> dict:
+            if mode == "idp":
+                return {
+                    "IDP_CLIENT_ID": read_secret(self.client_id_env),
+                    "IDP_CLIENT_SECRET": read_secret(self.client_secret_env),
+                }
+            if mode == "bearer":
+                return {"BEARER_TOKEN": read_secret(self.secret_env)}
+            return {"USERNAME": read_secret(self.username_env), "PASSWORD": read_secret(self.secret_env)}
+
+        return source
+
+    def _current_values(self) -> dict:
+        """The credential values now; AuthError (`destination_secret_missing`) when unreadable or in conflict."""
+        from primero.connectors.errors import AuthError
+
+        try:
+            return self.credential_source()()
+        except SecretError:
+            raise AuthError("destination_secret_missing") from None
+
     def make_client(self):
         """Validate, read the secrets from the environment and build a PrimeroClient.
 
@@ -131,11 +161,14 @@ class PrimeroConfig:
         configure_session(http.session)
         if cert := certificate_pair(self.client_cert_env, self.client_key_env):
             http.session.cert = cert
+        values = self._current_values()
         auth = {
             "AUTH_MODE": "idp" if self.auth_mode == "bearer" else self.auth_mode,
-            "BEARER_TOKEN": os.environ.get(self.secret_env, "") if self.auth_mode == "bearer" else "",
-            "USERNAME": os.environ.get(self.username_env, ""),
-            "PASSWORD": os.environ.get(self.secret_env, ""),
+            "BEARER_TOKEN": values.get("BEARER_TOKEN", ""),
+            "USERNAME": values.get("USERNAME", ""),
+            "PASSWORD": values.get("PASSWORD", ""),
+            "CREDENTIAL_SOURCE": self.credential_source(),
+            "CREDENTIAL_REFRESH_SECONDS": settings.PRIMERO.get("CREDENTIAL_REFRESH_SECONDS", 300),
         }
         if self.auth_mode == "idp":
             token_session = configure_session(requests.Session())
@@ -143,8 +176,8 @@ class PrimeroConfig:
                 token_session.cert = cert
             auth.update(
                 IDP_TOKEN_URL=self.token_url,
-                IDP_CLIENT_ID=os.environ[self.client_id_env],
-                IDP_CLIENT_SECRET=os.environ[self.client_secret_env],
+                IDP_CLIENT_ID=values["IDP_CLIENT_ID"],
+                IDP_CLIENT_SECRET=values["IDP_CLIENT_SECRET"],
                 IDP_SCOPE=self.scope,
                 IDP_POST=token_session.post,
                 CA_BUNDLE=self.token_ca_bundle or True,

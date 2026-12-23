@@ -1,9 +1,10 @@
-"""Shared, environment-backed HTTP authentication and TLS helpers."""
+"""Shared HTTP authentication and TLS helpers. Secrets come from the environment or a `*_FILE` secret file."""
 
 import base64
+import hashlib
 import hmac
 import json
-import os
+import logging
 import re
 import threading
 import time
@@ -12,10 +13,16 @@ from pathlib import Path
 
 import requests
 
+from gateway.secret_store import SecretError, read_optional, read_or_empty, read_secret
+
 from . import errors
 from .endpoint_policy import ENV_NAME, validate_credential_bindings, validate_origin
 
+logger = logging.getLogger("primero.auth")
+
 DEFAULT_PAUSE_SECONDS = 1800
+#: Seconds between re-reads of a rotatable credential from its source when no request failed.
+DEFAULT_REFRESH_SECONDS = 300
 DEFAULT_TOKEN_LIFETIME = 300
 HEADER = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}\Z")
 RESERVED_HEADERS = {
@@ -65,8 +72,8 @@ def oauth_request(client_id, secret, style, *, scope="", audience=""):
 
 
 def missing_env(names):
-    """The names among `names` whose environment variable is unset or empty."""
-    return [name for name in names if not os.environ.get(name)]
+    """The names among `names` without a value: unset, empty, in conflict with `NAME_FILE`, or an unreadable file."""
+    return [name for name in names if not read_or_empty(name)]
 
 
 def header_allowed(name, reserved=()):
@@ -101,7 +108,7 @@ def certificate_pair(cert_env, key_env, *, allow_missing=False):
     names = certificate_names(cert_env, key_env)
     if not names:
         return None
-    paths = tuple(os.environ.get(name, "") for name in names)
+    paths = tuple(read_or_empty(name) for name in names)
     if not all(paths) and not allow_missing:
         raise errors.AuthError("destination_secret_missing")
     for value in filter(None, paths):
@@ -141,15 +148,55 @@ class Credentials:
 
 
 class Authenticator:
-    """Supplies request headers; owns the pause after a refusal."""
+    """Supplies request headers; owns the pause after a refusal and the re-reading of rotated credentials.
+
+    With a `source` (a callable returning the current credential values as a dict, or raising SecretError)
+    the credentials are re-read at most every `refresh_seconds` and again after a 401, so a rotated secret
+    file takes effect without a restart. A revoked credential (source empty or unreadable) is dropped at
+    once: requests then fail with `secret_unavailable` instead of using the old value. A changed credential
+    also lifts a pause, because the pause protects the old, refused one.
+    """
 
     #: True when a 401 may mean "session or token expired", so one fresh login is worth trying.
     relogin_on_401 = False
 
-    def __init__(self, pause_seconds: float = DEFAULT_PAUSE_SECONDS):
+    def __init__(
+        self,
+        pause_seconds: float = DEFAULT_PAUSE_SECONDS,
+        *,
+        source=None,
+        refresh_seconds: float = DEFAULT_REFRESH_SECONDS,
+    ):
         self._pause_seconds = pause_seconds
         self._paused_until = 0.0
         self._lock = threading.RLock()
+        self._source = source
+        self._refresh_seconds = refresh_seconds
+        self._reload_at = time.monotonic() + refresh_seconds
+
+    def reload_credentials(self, force: bool = False) -> bool:
+        """Re-read the credentials when due (or `force`). True when they changed or were revoked."""
+        if self._source is None:
+            return False
+        with self._lock:
+            now = time.monotonic()
+            if not force and now < self._reload_at:
+                return False
+            self._reload_at = now + self._refresh_seconds
+            try:
+                values = self._source()
+            except SecretError as exc:
+                logger.warning("credential source unavailable: %s", exc)
+                values = None
+            changed = self._apply(values)
+            if changed:
+                self._paused_until = 0.0
+                logger.info("credentials reloaded from their source")
+            return changed
+
+    def _apply(self, values: dict | None) -> bool:
+        """Adopt `values` (None: source unreadable, treat as revoked). True when they differ from the held ones."""
+        return False
 
     def headers(self) -> dict:
         """Headers that authenticate the next request. AuthError while sending is paused."""
@@ -162,7 +209,9 @@ class Authenticator:
         """Deliberately nothing: `DELETE /tokens` would expire every other session of the user."""
 
     def on_unauthorized(self, retried: bool) -> bool:
-        """A request got 401. True: log in once more and repeat. False: paused, give up."""
+        """A request got 401. True: try once more (new credentials or a fresh login). False: paused, give up."""
+        if not retried and self.reload_credentials(force=True):
+            return True
         if self.relogin_on_401 and not retried:
             self.invalidate()
             return True
@@ -185,13 +234,25 @@ class Authenticator:
 class BasicAuth(Authenticator):
     """Native Primero: `Authorization: Basic` on every request (no CSRF, no session)."""
 
-    def __init__(self, credentials: Credentials, pause_seconds: float = DEFAULT_PAUSE_SECONDS):
-        super().__init__(pause_seconds)
-        self._header = basic_header(credentials.username, credentials.password)
+    def __init__(self, credentials: Credentials, pause_seconds: float = DEFAULT_PAUSE_SECONDS, **source):
+        super().__init__(pause_seconds, **source)
+        self._header: str | None = basic_header(credentials.username, credentials.password)
 
     def headers(self) -> dict:
+        self.reload_credentials()
         self._check_paused()
-        return {"Authorization": self._header}
+        header = self._header
+        if header is None:
+            raise errors.AuthError("secret_unavailable")
+        return {"Authorization": header}
+
+    def _apply(self, values):
+        values = values or {}
+        user, password = values.get("USERNAME", ""), values.get("PASSWORD", "")
+        header = basic_header(user, password) if user and password else None
+        changed = header != self._header
+        self._header = header
+        return changed
 
 
 class BearerAuth(Authenticator):
@@ -211,8 +272,11 @@ class BearerAuth(Authenticator):
         exchange=None,
         clock=None,
         pause_seconds: float = DEFAULT_PAUSE_SECONDS,
+        source=None,
+        refresh_seconds: float = DEFAULT_REFRESH_SECONDS,
     ):
-        super().__init__(pause_seconds)
+        super().__init__(pause_seconds, source=source, refresh_seconds=refresh_seconds)
+        self._revoked = False
         self._static = static_token
         self._url, self._id, self._secret, self._scope = token_url, client_id, client_secret, scope
         self._verify = verify
@@ -228,10 +292,26 @@ class BearerAuth(Authenticator):
     def headers(self) -> dict:
         """The Bearer header, fetching a token first when there is none or it is within the renewal margin."""
         with self._lock:
+            self.reload_credentials()
             self._check_paused()
+            if self._revoked:
+                raise errors.AuthError("secret_unavailable")
             if self._token is None or self._clock() >= self._expires_at - self._current_margin:
                 self._fetch()
             return bearer_headers(self._token)
+
+    def _apply(self, values):
+        values = values or {}
+        static, client_id = values.get("BEARER_TOKEN", ""), values.get("IDP_CLIENT_ID", self._id)
+        secret = values.get("IDP_CLIENT_SECRET", "")
+        revoked = not (static or secret)
+        if (static, client_id, secret, revoked) == (self._static, self._id, self._secret, self._revoked):
+            return False
+        self._static, self._id, self._secret, self._revoked = static, client_id, secret, revoked
+        # The cached token belongs to the old credential: discard it so the next call fetches a new one.
+        self._token, self._expires_at = (static or None), (float("inf") if static else 0.0)
+        self.relogin_on_401 = bool(self._url or self._exchange) and not static
+        return True
 
     def invalidate(self) -> None:
         with self._lock:
@@ -358,23 +438,52 @@ class OutboundAuth:
         self.config = config
         self._token_send = token_send
         self._bearer = BearerAuth(exchange=self._exchange, clock=time.monotonic, renew_margin=0)
+        self._sent_digest: bytes | None = None
+
+    def _values(self) -> dict:
+        """The current value of each credential variable, read from the environment or its `*_FILE`.
+
+        AuthError (`destination_secret_missing`) when one is unset, empty, in conflict or unreadable. Nothing
+        is cached, so a rotated or revoked secret file takes effect on the next request.
+        """
+        values = {}
+        for name in self.config.auth_env_names():
+            try:
+                values[name] = read_secret(name)
+            except SecretError as exc:
+                logger.warning("outbound credential unavailable: %s", exc)
+                raise errors.AuthError("destination_secret_missing") from None
+        if not all(values.values()):
+            raise errors.AuthError("destination_secret_missing")
+        return values
+
+    @staticmethod
+    def _digest(values: dict) -> bytes:
+        """A one-way digest of the credential values, to notice a change without keeping them."""
+        digest = hashlib.sha256()
+        for name in sorted(values):
+            digest.update(name.encode() + b"\0" + values[name].encode() + b"\0")
+        return digest.digest()
 
     def request(self, body=None):
         """Credentials for one request, as (headers, requests `auth`).
 
-        Secrets are read from the environment on every call. HMAC signs `timestamp.body` or the body
-        alone. AuthError when a variable is unset or the secret is not valid in a header.
+        Secrets are read from the environment (or `*_FILE`) on every call. HMAC signs `timestamp.body` or
+        the body alone. AuthError when a variable is unset or the secret is not valid in a header.
         """
         cfg = self.config
-        if missing_env(cfg.auth_env_names()):
-            raise errors.AuthError("destination_secret_missing")
+        values = self._values()
         if cfg.auth_mode == "none":
             return {}, None
+        digest = self._digest(values)
+        if cfg.auth_mode == "oauth" and self._sent_digest not in (None, digest):
+            self._bearer.invalidate()  # the client credentials changed: the cached token is not theirs
+        self._sent_digest = digest
         if cfg.auth_mode == "oauth":
             return self._bearer.headers(), None
-        secret = os.environ[cfg.secret_env]
+        secret = values[cfg.secret_env]
         if cfg.auth_mode == "basic":
-            return {}, (os.environ[cfg.username_env], secret)
+            return {}, (values[cfg.username_env], secret)
         if cfg.auth_mode == "hmac":
             timestamp = str(int(time.time()))
             content = body or b""
@@ -395,21 +504,28 @@ class OutboundAuth:
         return {cfg.api_key_header: cfg.api_key_prefix + secret}, None
 
     def refresh_after_401(self, retried):
-        """After a 401 with OAuth, drop the token; True when the request should be tried once more.
+        """After a 401, re-read the credentials; True when the request should be tried once more.
 
-        Other modes return False: a refused static credential is not retried.
+        With OAuth the token is dropped and one retry follows. Other modes retry once only when the secret
+        changed since it was sent (rotated); a refused unchanged credential is never retried.
         """
-        if self.config.auth_mode != "oauth":
+        if retried or self.config.auth_mode == "none":
             return False
-        self._bearer.invalidate()
-        return not retried
+        if self.config.auth_mode == "oauth":
+            self._bearer.invalidate()
+            return True
+        try:
+            return self._digest(self._values()) != self._sent_digest
+        except errors.AuthError:
+            return False
 
     def _exchange(self):
         cfg = self.config
         url = validate_origin(cfg.token_url)
+        values = self._values()
         data, auth = oauth_request(
-            os.environ[cfg.username_env],
-            os.environ[cfg.secret_env],
+            values[cfg.username_env],
+            values[cfg.secret_env],
             cfg.oauth_client_auth,
             scope=cfg.oauth_scope,
             audience=cfg.oauth_audience,
@@ -428,9 +544,15 @@ class OutboundAuth:
 
 
 def env_status(names):
-    """(name, `set` or `not set`) for each valid variable name; the value itself is never read out."""
-    return [
-        (name, "set" if os.environ.get(name) else "not set")
-        for name in names
-        if isinstance(name, str) and ENV_NAME.fullmatch(name)
-    ]
+    """(name, `set`, `not set` or `invalid`) for each valid variable name; the value itself is never read out.
+
+    A variable is `set` through `NAME` or `NAME_FILE`; `invalid` means both are set or the file is unreadable.
+    """
+    return [(name, _state(name)) for name in names if isinstance(name, str) and ENV_NAME.fullmatch(name)]
+
+
+def _state(name):
+    try:
+        return "set" if read_optional(name) else "not set"
+    except SecretError:
+        return "invalid"

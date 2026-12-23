@@ -10,12 +10,32 @@ from pathlib import Path
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
+from gateway.secret_store import SecretError, read_secret
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
 
 def env(name, default=None):
     return os.environ.get(name, default)
+
+
+#: Secrets whose `NAME` / `NAME_FILE` source is invalid (both set, unreadable file): variable -> message
+#: without any value. `primero.checks` turns each into a startup error.
+SECRET_PROBLEMS: dict[str, str] = {}
+
+
+def secret(name, default=""):
+    """A secret from `NAME` or the file named by `NAME_FILE` (gateway/secret_store.py).
+
+    A conflict or an unreadable file is recorded in SECRET_PROBLEMS (reported by `manage.py check`) and
+    the default is used meanwhile; the value itself never appears in a message.
+    """
+    try:
+        return read_secret(name, default)
+    except SecretError as exc:
+        SECRET_PROBLEMS[name] = str(exc)
+        return default
 
 
 def env_bool(name, default=False):
@@ -35,7 +55,9 @@ ENVIRONMENT = env("PRIMERO_ENVIRONMENT", "development" if DEBUG else "production
 if ENVIRONMENT not in ("development", "staging", "production"):
     raise ImproperlyConfigured("PRIMERO_ENVIRONMENT must be development, staging or production")
 
-SECRET_KEY = env("SECRET_KEY")
+SECRET_KEY = secret("SECRET_KEY")
+if "SECRET_KEY" in SECRET_PROBLEMS:
+    raise ImproperlyConfigured(SECRET_PROBLEMS["SECRET_KEY"])
 if not SECRET_KEY:
     if not DEBUG:
         raise ImproperlyConfigured("SECRET_KEY must be set when DEBUG is off")
@@ -93,7 +115,7 @@ DATABASES = {
         "ENGINE": "django.db.backends.postgresql",
         "NAME": env("DB_NAME", "gateway"),
         "USER": env("DB_USER", "gateway"),
-        "PASSWORD": env("DB_PASSWORD", ""),
+        "PASSWORD": secret("DB_PASSWORD"),
         "HOST": env("DB_HOST", "localhost"),
         "PORT": env("DB_PORT", "5432"),
         "CONN_MAX_AGE": 60,
@@ -181,29 +203,32 @@ X_FRAME_OPTIONS = "DENY"
 # ---------------------------------------------------------------------------
 PRIMERO = {
     "BASE_URL": env("PRIMERO_BASE_URL", ""),
-    "USERNAME": env("PRIMERO_USERNAME", ""),
-    "PASSWORD": env("PRIMERO_PASSWORD", ""),
+    "USERNAME": secret("PRIMERO_USERNAME"),
+    "PASSWORD": secret("PRIMERO_PASSWORD"),
     "CA_BUNDLE": env("PRIMERO_CA_BUNDLE") or True,
     "CONNECT_TIMEOUT": int(env("PRIMERO_CONNECT_TIMEOUT", "5")),
     "READ_TIMEOUT": int(env("PRIMERO_READ_TIMEOUT", "30")),
     # Authentication to Primero (section 7): basic | session | idp. See docs/SYSTEM_DESIGN.md.
     "AUTH_MODE": env("PRIMERO_AUTH_MODE", "basic").strip().lower(),
     "AUTH_PAUSE_SECONDS": int(env("PRIMERO_AUTH_PAUSE_SECONDS", "1800")),  # Primero locks an account for 30 min
-    "BEARER_TOKEN": env("PRIMERO_BEARER_TOKEN", ""),
+    "BEARER_TOKEN": secret("PRIMERO_BEARER_TOKEN"),
     "IDP_TOKEN_URL": env("PRIMERO_IDP_TOKEN_URL", ""),
     "IDP_CLIENT_ID": env("PRIMERO_IDP_CLIENT_ID", ""),
-    "IDP_CLIENT_SECRET": env("PRIMERO_IDP_CLIENT_SECRET", ""),
+    "IDP_CLIENT_SECRET": secret("PRIMERO_IDP_CLIENT_SECRET"),
     "IDP_SCOPE": env("PRIMERO_IDP_SCOPE", ""),
     "CLIENT_CERT_ENV": env("PRIMERO_CLIENT_CERT_ENV", ""),
     "CLIENT_KEY_ENV": env("PRIMERO_CLIENT_KEY_ENV", ""),
+    # Seconds between re-reads of the Primero credentials from their source (env or *_FILE), so a rotated
+    # or revoked secret file takes effect without a restart. 0 re-reads before every request.
+    "CREDENTIAL_REFRESH_SECONDS": int(env("PRIMERO_CREDENTIAL_REFRESH_SECONDS", "300")),
     # Lease safety, retry and poison guard (sections 10 and 11).
     "LEASE_GRACE_SECONDS": int(env("PRIMERO_LEASE_GRACE_SECONDS", "60")),
     "POISON_MAX_EXPIRIES": int(env("PRIMERO_POISON_MAX_EXPIRIES", "3")),
     "RETRY_AFTER_CAP_SECONDS": int(env("PRIMERO_RETRY_AFTER_CAP_SECONDS", "900")),
     # Relative paths are resolved against the project directory.
     "MAPPING_FILE": str(BASE_DIR / env("PRIMERO_MAPPING_FILE", "primero/config/lesotho.mapping.yaml")),
-    "PAYLOAD_KEYS": env("PRIMERO_PAYLOAD_KEYS", ""),
-    "UUID_NAMESPACE": env("PRIMERO_UUID_NAMESPACE", ""),
+    "PAYLOAD_KEYS": secret("PRIMERO_PAYLOAD_KEYS"),
+    "UUID_NAMESPACE": secret("PRIMERO_UUID_NAMESPACE"),
     "WORKER_BATCH": int(env("PRIMERO_WORKER_BATCH", "5")),
     "WORKER_POLL_SECONDS": float(env("PRIMERO_WORKER_POLL_SECONDS", "2")),
     "LEASE_SECONDS": int(env("PRIMERO_LEASE_SECONDS", "300")),
@@ -237,11 +262,16 @@ PRIMERO = {
     # Alert notifications (section 14.4). Empty recipients and URL: notifications are off.
     "ALERT_EMAILS": env_list("PRIMERO_ALERT_EMAILS"),
     "ALERT_WEBHOOK_URL": env("PRIMERO_ALERT_WEBHOOK_URL", ""),
-    "ALERT_WEBHOOK_SECRET": env("PRIMERO_ALERT_WEBHOOK_SECRET", ""),
+    "ALERT_WEBHOOK_SECRET": secret("PRIMERO_ALERT_WEBHOOK_SECRET"),
     "ALERT_WEBHOOK_TIMEOUT": float(env("PRIMERO_ALERT_WEBHOOK_TIMEOUT", "5")),
     "ALERT_ENVIRONMENT": env("PRIMERO_ALERT_ENVIRONMENT", ""),
     "ALERT_ADMIN_URL": env("PRIMERO_ALERT_ADMIN_URL", "").rstrip("/"),
     "ALERT_RENOTIFY_MINUTES": int(env("PRIMERO_ALERT_RENOTIFY_MINUTES", "60")),
+    # Alert delivery and gateway-down watchdog (primero_watchdog). Added settings, see .env.example.
+    "ALERT_NOTIFY_RESOLVED": env_bool("PRIMERO_ALERT_NOTIFY_RESOLVED", True),
+    "WATCHDOG_HEALTH_URL": env("PRIMERO_WATCHDOG_HEALTH_URL", ""),
+    "WATCHDOG_TIMEOUT": float(env("PRIMERO_WATCHDOG_TIMEOUT", "10")),
+    "WATCHDOG_KEY_ENV": env("PRIMERO_WATCHDOG_KEY_ENV", ""),
     # Seconds between alert evaluations in the worker; 0 disables the evaluator.
     "ALERT_EVAL_SECONDS": int(env("PRIMERO_ALERT_EVAL_SECONDS", "60")),
     "UNRESOLVED_STUCK_MINUTES": int(env("PRIMERO_UNRESOLVED_STUCK_MINUTES", "30")),
@@ -252,7 +282,7 @@ PRIMERO = {
     "UNDELIVERED_ALERT_DAYS": [int(v) for v in env_list("PRIMERO_UNDELIVERED_ALERT_DAYS", "1,3,7")],
     "CALLBACK_BACKLOG_MINUTES": int(env("PRIMERO_CALLBACK_BACKLOG_MINUTES", "60")),
     # GET /metrics (Prometheus text format, section 14.2). Empty token: the endpoint is off (404).
-    "METRICS_TOKEN": env("PRIMERO_METRICS_TOKEN", ""),
+    "METRICS_TOKEN": secret("PRIMERO_METRICS_TOKEN"),
     # Admin login lockout (primero/admin_lockout.py): failures per user name inside the window; 0 disables.
     "ADMIN_LOCKOUT_FAILURES": int(env("PRIMERO_ADMIN_LOCKOUT_FAILURES", "5")),
     "ADMIN_LOCKOUT_MINUTES": int(env("PRIMERO_ADMIN_LOCKOUT_MINUTES", "15")),
@@ -290,7 +320,7 @@ EMAIL_HOST = env("EMAIL_HOST", "localhost")
 EMAIL_PORT = int(env("EMAIL_PORT", "25"))
 EMAIL_USE_TLS = env_bool("EMAIL_USE_TLS", False)
 EMAIL_HOST_USER = env("EMAIL_HOST_USER", "")
-EMAIL_HOST_PASSWORD = env("EMAIL_HOST_PASSWORD", "")
+EMAIL_HOST_PASSWORD = secret("EMAIL_HOST_PASSWORD")
 EMAIL_TIMEOUT = int(env("EMAIL_TIMEOUT", "10"))
 DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", "gateway@localhost")
 
@@ -313,7 +343,7 @@ LOGGING = build_logging(env("LOG_LEVEL", "INFO"), LOG_FORMAT)
 # Trusted source reference connection, read only.
 OPENCHS_REFERENCE = {
     "base_url": env("OPENCHS_REFSET_BASE_URL", ""),
-    "token": env("OPENCHS_REFSET_TOKEN", ""),
+    "token": secret("OPENCHS_REFSET_TOKEN"),
     "source_id": env("OPENCHS_REFSET_SOURCE_ID", ""),
 }
 

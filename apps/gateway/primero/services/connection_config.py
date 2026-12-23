@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 from dataclasses import fields
 
 from django.conf import settings
@@ -10,6 +9,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.utils import timezone
 
+from gateway.secret_store import read_or_empty
 from primero.alerts import raise_alert, resolve_alert
 from primero.audit.writer import record
 from primero.callbacks.transport import UnsafeTarget
@@ -240,7 +240,7 @@ def reject_inline_credentials(data):
 
     A secret of eight or more characters is also refused when it appears inside a longer string.
     """
-    values = {os.environ.get(name) for _, name in settings.GATEWAY_OUTBOUND_CREDENTIAL_BINDINGS} - {None, ""}
+    values = {read_or_empty(name) for _, name in settings.GATEWAY_OUTBOUND_CREDENTIAL_BINDINGS} - {""}
     if not values:
         return
     pending = [data]

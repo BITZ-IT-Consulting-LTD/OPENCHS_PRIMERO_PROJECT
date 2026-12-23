@@ -8,8 +8,9 @@ from uuid import UUID
 from django.conf import settings
 
 from primero.connectors import errors
+from primero.connectors.auth import DEFAULT_REFRESH_SECONDS
 
-from .auth import Authenticator, build_authenticator
+from .auth import Authenticator, build_authenticator, settings_credential_source
 from .http import HttpConfig, PrimeroHttp
 
 # Primero accepts only lowercase-hex UUIDs for a client `id` and for subform `unique_id`.
@@ -186,7 +187,11 @@ class PrimeroClient:
 
         if cert := certificate_pair(conf.get("CLIENT_CERT_ENV", ""), conf.get("CLIENT_KEY_ENV", "")):
             http.session.cert = cert
-        return cls(http, build_authenticator(http, conf))
+        rotation = {
+            "CREDENTIAL_SOURCE": settings_credential_source(conf),
+            "CREDENTIAL_REFRESH_SECONDS": conf.get("CREDENTIAL_REFRESH_SECONDS", DEFAULT_REFRESH_SECONDS),
+        }
+        return cls(http, build_authenticator(http, {**conf, **rotation}))
 
     # -- cases -------------------------------------------------------------------
 
