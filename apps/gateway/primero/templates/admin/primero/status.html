@@ -10,6 +10,12 @@
   .gw-panel table { width: 100%; }
   .gw-ok { color: #15803d; font-weight: 600; }
   .gw-bad { color: #b91c1c; font-weight: 600; }
+  .gw-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .gw-tile { border: 1px solid var(--hairline-color); border-radius: 6px; padding: 10px 14px; }
+  .gw-tile b { display: block; font-size: 1.8em; line-height: 1.2; }
+  .gw-tile small { color: var(--body-quiet-color); }
+  .gw-tile.gw-hot { border-color: #b91c1c; }
+  .gw-tile.gw-hot b { color: #b91c1c; }
   .gw-banner { padding: 10px 16px; border-radius: 6px; margin-bottom: 16px; font-weight: 600; color: #fff; }
 </style>
 {% endblock %}
@@ -21,6 +27,15 @@
 {% block content %}
 <div class="gw-banner" style="background: {% if ready %}#15803d{% else %}#b91c1c{% endif %}">
   {% if ready %}Ready to accept referrals{% else %}Not ready: see the failed checks below (database, mapping, secrets or worker){% endif %}
+</div>
+
+<div class="gw-tiles" id="gw-counts">
+  <div class="gw-tile"><b>{{ counts.queue_size }}</b>Queue size<br><small>{{ counts.queued }} waiting, {{ counts.sending }} sending</small></div>
+  <div class="gw-tile{% if counts.failed %} gw-hot{% endif %}"><b>{{ counts.failed }}</b>Failed<br><small>delivery gave up</small></div>
+  <div class="gw-tile{% if counts.retries_exhausted %} gw-hot{% endif %}"><b>{{ counts.retries_exhausted }}</b>Retries exhausted<br><small>whole retry budget used</small></div>
+  <div class="gw-tile{% if counts.needs_attention %} gw-hot{% endif %}"><b>{{ counts.needs_attention }}</b>Needs attention<br><small>{{ counts.needs_action }} needs action, {{ counts.unresolved }} unresolved</small></div>
+  <div class="gw-tile{% if counts.reconciliation_backlog %} gw-hot{% endif %}"><b>{{ counts.reconciliation_backlog }}</b>Reconciliation backlog<br><small>{{ counts.reconciliation_stuck }} stuck{% if counts.oldest_unresolved %}, oldest {{ counts.oldest_unresolved|timesince }}{% endif %}</small></div>
+  <div class="gw-tile{% if counts.links_missing %} gw-hot{% endif %}"><b>{{ counts.links_missing }}</b>Case link missing<br><small>{{ counts.linkage_unresolved }} unresolved, {{ counts.display_id_missing }} no case ID read back</small></div>
 </div>
 
 <div class="gw-grid">

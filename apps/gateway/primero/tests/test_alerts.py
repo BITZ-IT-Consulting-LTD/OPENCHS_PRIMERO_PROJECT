@@ -124,7 +124,8 @@ def test_dedup_and_renotify_timing(email_on, mailoutbox):
 
     resolve_alert("failed:abc")
     assert not notify.notify_if_due(Alert.objects.get(), now + timedelta(hours=5))
-    assert len(mailoutbox) == 2
+    assert len(mailoutbox) == 3  # no more reminders; the third message announces the resolution
+    assert "Resolved: operation_failed" in mailoutbox[2].subject
 
 
 def test_circuit_open_waits_for_the_configured_age(email_on, mailoutbox):

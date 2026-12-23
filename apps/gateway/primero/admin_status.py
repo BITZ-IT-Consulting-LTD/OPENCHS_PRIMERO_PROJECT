@@ -14,7 +14,7 @@ from pathlib import Path
 from django.conf import settings
 from django.contrib import admin
 from django.core.exceptions import PermissionDenied
-from django.db.models import Count, Min
+from django.db.models import Count, Min, Q
 from django.template.response import TemplateResponse
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
@@ -23,11 +23,11 @@ from .admin import can_view, is_operator, status_badge
 from .connectors.auth import env_status
 from .connectors.errors import ConnectorError
 from .connectors.primero.client.api import PrimeroClient
-from .enums import PENDING_STATUSES, OperationStatus
+from .enums import PENDING_STATUSES, LinkageState, OperationStatus
 from .health import health_status
 from .mapping import activation, drift
 from .mapping.config import get_mapping, mapping_ready
-from .models import Alert, GatewayState, JobRun, Operation, WorkerHeartbeat
+from .models import Alert, GatewayState, JobRun, Operation, Referral, WorkerHeartbeat
 
 SECRET_SETTINGS = (
     "USERNAME",
@@ -77,6 +77,7 @@ def status_view(request):
         "settings_rows": _settings_rows(),
         "workers": _workers(),
         "queue": _queue(),
+        "counts": dashboard_counts(),
         "circuit": (GatewayState.objects.filter(key="circuit").values_list("value", flat=True).first() or {}),
         "open_alerts": Alert.objects.filter(resolved_at__isnull=True).order_by("-opened_at"),
         "connection": connection,
@@ -204,6 +205,64 @@ def _queue() -> dict:
     return {
         "rows": [(status_badge(status), counts.get(status, 0)) for status in OperationStatus.values],
         "oldest_due": oldest_due,
+    }
+
+
+def _retry_budget() -> int | None:
+    """Retries allowed per operation by the active mapping, or None when no valid mapping is active."""
+    ok, _ = mapping_ready()
+    return len(get_mapping().retry_intervals_minutes) if ok else None
+
+
+def dashboard_counts() -> dict:
+    """Headline counts for the status page (System Design Document, section 12.4). Metadata only.
+
+    `queue_size` is every operation still to be delivered (queued, waiting to retry or being sent).
+    `retries_exhausted` is the failed operations that used the whole retry budget of the mapping.
+    `needs_attention` adds needs_action and unresolved; `reconciliation_backlog` is the unresolved ones,
+    which wait for a read of Primero (or an operator in assisted mode) before anything is sent again.
+    `links_missing` is referrals whose Primero case link is not confirmed: the linkage is unresolved,
+    or the case exists but its display ID has not been read back yet. Two aggregate queries in all.
+    """
+    status = OperationStatus
+    budget = _retry_budget()
+    exhausted = Q(status=status.FAILED)
+    if budget is not None:
+        exhausted &= Q(retries_used__gte=budget)
+    stuck_before = timezone.now() - timedelta(minutes=settings.PRIMERO["UNRESOLVED_STUCK_MINUTES"])
+    ops = Operation.objects.aggregate(
+        queued=Count("id", filter=Q(status__in=PENDING_STATUSES)),
+        sending=Count("id", filter=Q(status=status.SENDING)),
+        failed=Count("id", filter=Q(status=status.FAILED)),
+        retries_exhausted=Count("id", filter=exhausted),
+        needs_action=Count("id", filter=Q(status=status.NEEDS_ACTION)),
+        unresolved=Count("id", filter=Q(status=status.UNRESOLVED)),
+        unresolved_stuck=Count("id", filter=Q(status=status.UNRESOLVED, updated_at__lt=stuck_before)),
+        oldest_unresolved=Min("updated_at", filter=Q(status=status.UNRESOLVED)),
+    )
+    refs = Referral.objects.aggregate(
+        linkage_unresolved=Count("id", filter=Q(linkage_state=LinkageState.UNRESOLVED)),
+        display_id_missing=Count(
+            "id",
+            filter=Q(linkage_state__in=(LinkageState.CASE_CREATED, LinkageState.REFERRED))
+            & (Q(primero_case_display_id__isnull=True) | Q(primero_case_display_id="")),
+        ),
+    )
+    return {
+        "queue_size": ops["queued"] + ops["sending"],
+        "queued": ops["queued"],
+        "sending": ops["sending"],
+        "failed": ops["failed"],
+        "retries_exhausted": ops["retries_exhausted"],
+        "needs_action": ops["needs_action"],
+        "unresolved": ops["unresolved"],
+        "needs_attention": ops["needs_action"] + ops["unresolved"],
+        "reconciliation_backlog": ops["unresolved"],
+        "reconciliation_stuck": ops["unresolved_stuck"],
+        "oldest_unresolved": ops["oldest_unresolved"],
+        "linkage_unresolved": refs["linkage_unresolved"],
+        "display_id_missing": refs["display_id_missing"],
+        "links_missing": refs["linkage_unresolved"] + refs["display_id_missing"],
     }
 
 

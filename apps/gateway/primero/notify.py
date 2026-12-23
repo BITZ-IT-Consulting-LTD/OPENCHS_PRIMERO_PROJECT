@@ -54,13 +54,18 @@ def admin_link() -> str:
         return base + "/admin/"
 
 
-def message_data(alert: Alert) -> dict:
-    """The alert message fields: kind, key, counts, time, environment and admin link only."""
+def message_data(alert: Alert, event: str = "opened") -> dict:
+    """The alert message fields: event, kind, key, counts, time, environment and admin link only.
+
+    `event` is `opened` (also for a re-notification of an alert that is still open) or `resolved`.
+    """
     return {
+        "event": event,
         "kind": alert.kind,
         "dedup_key": alert.dedup_key,
         "occurrences": alert.occurrences,
         "opened_at": alert.opened_at.isoformat(),
+        "resolved_at": alert.resolved_at.isoformat() if alert.resolved_at else None,
         "environment": environment_name(),
         "admin_url": admin_link(),
     }
@@ -68,14 +73,20 @@ def message_data(alert: Alert) -> dict:
 
 def format_text(data: dict) -> tuple[str, str]:
     """E-mail subject and plain-text body for an alert message."""
-    subject = f"[{data['environment']}] Alert: {data['kind']}"
+    resolved = data.get("event") == "resolved"
+    heading = "Resolved" if resolved else "Alert"
+    subject = f"[{data['environment']}] {heading}: {data['kind']}"
     lines = [
-        f"Alert: {data['kind']}",
+        f"{heading}: {data['kind']}",
         f"Key: {data['dedup_key']}",
         f"Occurrences: {data['occurrences']}",
         f"Opened: {data['opened_at']}",
         f"Environment: {data['environment']}",
     ]
+    if data.get("reason"):
+        lines.append(f"Reason: {data['reason']}")
+    if resolved and data.get("resolved_at"):
+        lines.insert(4, f"Resolved: {data['resolved_at']}")
     if data["admin_url"]:
         lines.append(f"Admin: {data['admin_url']}")
     return subject, "\n".join(lines) + "\n"
@@ -99,15 +110,28 @@ def _send_webhook(data: dict) -> None:
     if cfg["ALERT_WEBHOOK_SECRET"]:
         headers[SIGNATURE_HEADER] = sign(cfg["ALERT_WEBHOOK_SECRET"], int(time.time()), body)
     response = requests.post(
-        cfg["ALERT_WEBHOOK_URL"], data=body, headers=headers, timeout=cfg["ALERT_WEBHOOK_TIMEOUT"], verify=True
+        cfg["ALERT_WEBHOOK_URL"],
+        data=body,
+        headers=headers,
+        timeout=cfg["ALERT_WEBHOOK_TIMEOUT"],
+        verify=True,
+        allow_redirects=False,
     )
     response.raise_for_status()
 
 
-def send_alert(alert: Alert) -> bool:
+def send_alert(alert: Alert, event: str = "opened") -> bool:
     """Send to every configured channel. True when at least one channel accepted it."""
+    return deliver(message_data(alert, event), alert.kind)
+
+
+def deliver(data: dict, label: str) -> bool:
+    """Send one message to every configured channel; never raises. True when a channel accepted it.
+
+    `label` names the alert in the log line. Shared by the alert evaluator and the watchdog
+    command (`primero_watchdog`), which has no alert row because the gateway itself is down.
+    """
     cfg = settings.PRIMERO
-    data = message_data(alert)
     sent = False
     for name, enabled, send in (
         ("email", cfg["ALERT_EMAILS"], _send_email),
@@ -119,7 +143,7 @@ def send_alert(alert: Alert) -> bool:
             send(data)
             sent = True
         except Exception as exc:  # never break the caller; the class only, the message may hold a URL
-            log.warning("alert %s: %s notification failed (%s)", alert.kind, name, type(exc).__name__)
+            log.warning("alert %s: %s notification failed (%s)", label, name, type(exc).__name__)
     return sent
 
 
@@ -169,3 +193,26 @@ def notify_opened(alert_id: int) -> None:
         transaction.on_commit(run)
     except Exception as exc:
         log.warning("alert notification failed (%s)", type(exc).__name__)
+
+
+def notify_resolved(alert_id: int) -> None:
+    """Tell the recipients an alert they were sent has cleared; runs after the surrounding transaction commits.
+
+    Only alerts that were actually notified are announced (a blip that never reached anyone stays
+    silent), and only when PRIMERO_ALERT_NOTIFY_RESOLVED is on.
+    """
+
+    def run():
+        try:
+            if not (channels_configured() and settings.PRIMERO["ALERT_NOTIFY_RESOLVED"]):
+                return
+            alert = Alert.objects.filter(pk=alert_id, resolved_at__isnull=False, last_notified_at__isnull=False).first()
+            if alert:
+                send_alert(alert, "resolved")
+        except Exception as exc:
+            log.warning("alert resolution notification failed (%s)", type(exc).__name__)
+
+    try:
+        transaction.on_commit(run)
+    except Exception as exc:
+        log.warning("alert resolution notification failed (%s)", type(exc).__name__)

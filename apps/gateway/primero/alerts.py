@@ -11,7 +11,7 @@ from django.db.models import F
 from django.db.models.functions import Now
 
 from primero.models import Alert
-from primero.notify import notify_opened
+from primero.notify import notify_opened, notify_resolved
 
 log = logging.getLogger("primero.alerts")
 
@@ -39,8 +39,12 @@ def raise_alert(kind: str, dedup_key: str) -> None:
 
 def resolve_alert(dedup_key: str) -> None:
     """Resolve the open alert under `dedup_key`, if there is one."""
-    if Alert.objects.filter(dedup_key=dedup_key, resolved_at__isnull=True).update(resolved_at=Now()):
+    alert_id = Alert.objects.filter(dedup_key=dedup_key, resolved_at__isnull=True).values_list("pk", flat=True).first()
+    if alert_id is None:
+        return
+    if Alert.objects.filter(pk=alert_id, resolved_at__isnull=True).update(resolved_at=Now()):
         log.info("alert resolved: %s", dedup_key)
+        notify_resolved(alert_id)
 
 
 WORKER_ABSENT_KEY = "worker_absent"
