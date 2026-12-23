@@ -1,14 +1,13 @@
 # Known gaps and limitations
 
 What the D3 gateway does not do yet, what it does differently from what a reader might expect, and what
-waits on someone else. Each item says what happens today, why, and what closes it. Status as of
-22 December 2026. Open decisions owned by other parties are listed in design section 18.2; this page
+waits on someone else. Each item says what happens today, why, and what closes it. Open decisions owned by other parties are listed in design section 18.2; this page
 is the delivery view of them.
 
 ## 1. Re-referral
 
 **Today.** Not built. `update.type: re_referral` is refused with `422 update.type: not_supported`
-(and `disabled` on the Lesotho mapping), and a second Create Referral for an OPENCHS case that already
+(`disabled` on the Lesotho mapping, where the type is switched off), and a second Create Referral for an OPENCHS case that already
 has a live referral is refused with `409 case_already_referred` (the existing `referral_ref` is returned).
 Scenario UPD-04 in the [test report](evidence/D3_TEST_REPORT.md) records this behaviour.
 
@@ -52,11 +51,15 @@ the Ministry asks for it.
 | OPENCHS client key | `primero_client_key rotate <name>` issues a new key, audited | The old key stops working at once; there is no overlap window. OPENCHS must switch at the same moment. Requests refused in between can be resent with the same `Idempotency-Key`, so nothing is lost or duplicated |
 | Payload encryption keys | Add the new key first in `PRIMERO_PAYLOAD_KEYS`, restart, `primero_rotate_keys`, remove the old key (design section 16.5) | None known. Tested in `test_retention.py` and `test_governance.py` |
 | Callback signing secret | `primero_callback_config rotate <client>` | Takes effect at once; the receiver must accept the new secret at the same time |
-| Primero integration password | Update the secret store, restart `backend` and `primero_worker` | Needs a restart; not reloaded while running |
-| Identity-provider token (if Lesotho uses one) | Renewed automatically before expiry, and once more after a 401 (scenario SEC-01) | None known |
-| Django `SECRET_KEY` | Replace and restart | No `SECRET_KEY_FALLBACKS`: operators are signed out of the admin. No effect on queued data |
+| Primero integration credentials (user name, password, Bearer token, identity-provider client secret) | File form (`NAME_FILE`): write a new file and `mv` it over the old one. The worker re-reads within `PRIMERO_CREDENTIAL_REFRESH_SECONDS` (default 300) or at the next 401; no restart | A plain environment variable of a running process cannot be rotated: update it and restart `backend` and `primero_worker`. Revoke by emptying or removing the file: sending stops with `secret_unavailable` within the refresh interval or at the next 401 |
+| Outbound credentials named by a destination | File form: replace the file; read on every request | Revocation is immediate |
+| Identity-provider token (if Lesotho uses one) | Renewed automatically before expiry, and once more after a 401 (scenario SEC-01); discarded when the client secret changes | None known |
+| Django `SECRET_KEY` | Replace the secret and restart | No `SECRET_KEY_FALLBACKS`: operators are signed out of the admin. No effect on queued data |
 | `PRIMERO_UUID_NAMESPACE` | **Never rotated**, by design | It derives the Primero case IDs. Changing it would let a resubmission create a second case, so it is escrowed with the payload keys (design section 16.6) |
-| Database role passwords | Deployment procedure (`deploy/db_roles.sql`) | Manual; needs a restart |
+| Database role passwords | Deployment procedure (`deploy/db_roles.sql`), then replace the secret file | Manual; needs a restart |
+| Alert webhook, metrics and e-mail secrets | Replace the secret and restart the service | Read at start |
+
+There is no built-in vault client: a vault agent or the orchestrator writes the files that `NAME_FILE` points to (design section 12.5).
 
 **Closes when.** If the OPENCHS team needs zero-downtime key changes, an overlap window for client
 keys and callback secrets is a small change (two active keys per client for a set period). It has not
@@ -100,9 +103,6 @@ Their Lesotho entries say so.
 - **Unknown categories.** With a `*` fallback row approved, an unmapped category goes in as "Other",
   with the narrative note carrying the detail. Without it, the referral is held as `unmapped_value`.
   Whether a fallback is acceptable is a Ministry decision (#69).
-- **Some Needs Action codes are plain strings.** `reconcile_ambiguous`, `poison_operation` and
-  `payload_unreadable` are stored outside the `NeedsActionCode` choices. They work and are shown, but
-  adding them to the choices needs a migration (design section 10.3).
 - **Editing a CSV code table in the workbench.** The first edit of a CSV-backed table in the mapping
   workbench turns it into inline rows and keeps only rows that have a CPIMS+ value. Known-but-unmapped
   codes (a blank `primero_id`) then drop out of the draft and cannot be mapped there. Delivery is not
@@ -115,35 +115,43 @@ Their Lesotho entries say so.
 
 ## 7. Differences from the contract wording, for a decision
 
-- **Retry timing (#41).** D1 v2.9 lists retries at 1, 5, 30 and 120 minutes. The gateway uses those as
-  the upper bound of each wait, with "full jitter": each wait is random between 1 second and the
-  interval (design section 10.4). This stops a recovering Primero being hit by every waiting referral
-  at once. The budget is exactly four retries. During a full outage the circuit breaker pauses sending
-  without spending the budget. If fixed times are required, a configuration switch is a small change.
+Retry timing, audit coverage and the dashboard counts follow the contract wording: retries wait exactly
+1, 5, 30 and 120 minutes unless `retry.jitter` is switched on (design section 10.4), the contract's audit
+events are mapped in design section 8.9, and the status page has the headline counts of design section
+12.4. They are not listed here.
+
 - **Supporting-material indicator (#38, SCOPE-003).** The mapping files carry
-  `flags.supporting_material_indicator: false`, but no code reads it or checks the SCOPE-003
-  conditions: the indicator is never sent. It waits on the Ministry's decision on the five conditions
-  and the target field.
+  `flags.supporting_material_indicator: false`, but no rule writes the indicator and no code reads the
+  flag: the indicator is never sent (design section 8.4.8). It stays omitted until all five SCOPE-003
+  conditions are proven and the Ministry names the target field.
+- **Lookup IDs (#38, AC8).** The contract says the gateway queries CPIMS+ for lookup IDs. The gateway uses
+  approved, versioned code tables and checks them against Primero's live configuration with the drift
+  check, holding any operation that uses a drifted option. The reasons are in design section 8.4.7.
 - **Audit events (#43).** Each attempt's outcome is audited (`delivered`, `attempt_failed`,
   `marked_unresolved`, `needs_action`), and the agent's initiation and confirmation are fields of the
-  submission event. There is no separate `attempt_started` event. Opening an operation in the admin is
-  audited (`admin_viewed`); opening the list pages is not.
-- **Dashboard (#44).** The status page has queue counts by status and open alerts, but no separate
-  count of referrals without a confirmed CPIMS+ case link. The undelivered count covers them.
-  Monitoring of the gateway host itself (the whole machine or database down) must come from the
-  hosting monitoring (an external check of `/health`), because a stopped gateway cannot alert about itself.
+  submission event. There is no separate `attempt_started` event: the name is defined but nothing writes it.
+  Opening an operation or one audit event in the admin is audited (`admin_viewed`, `audit_viewed`); opening
+  other list pages is not.
+- **Gateway host monitoring (#44).** The watchdog (`primero_watchdog`) must run on a machine other than the
+  gateway host, because a stopped gateway cannot alert about itself. Until it is scheduled there, a whole-host
+  failure raises no alert (design section 14.5).
 - **Login (#37).** The contract names a JWT from `POST /api/v2/tokens`. Native Primero 2.16 issues a
   session, not a token, so the gateway uses HTTP Basic, a session or an identity-provider token, chosen
   by configuration (design section 1.5). Which one applies on Lesotho waits on Primero. Secrets are read
-  from the environment, which the host's secret store fills.
+  from the environment or from files (`NAME_FILE`), which the host's secret store fills.
 
 ## 8. Defects found and fixed during the D3 evidence work
 
-| Defect | Effect before the fix | Fixed in |
-|---|---|---|
-| Unicode digits (such as `²`) passed the number checks on the feed `limit`, the `Content-Length` header and Primero's `Retry-After` | A 500 error instead of a 400, or a crash reading a Primero reply | `queries.py`, `api/middleware.py`, `client/http.py`, with tests |
-| An identity-provider 429 or 5xx was treated as refused credentials | A short provider outage paused all sending for 30 minutes | `connectors/auth.py`, with tests |
-| A token living 60 seconds or less was renewed on every request in the Primero identity-provider mode | One extra token request per call | `connectors/auth.py`, with a test |
-| REST schema uploads with a non-finite number or a YAML alias got the generic "valid JSON or YAML" message | The specific reason was hidden from the operator | `connectors/rest_schema.py`, with tests |
-| The generic REST connector's read-back named every sent field as not saved, not only the ones the destination dropped | A misleading Needs Action detail (the connector is not used by the Lesotho route) | `connectors/rest.py`, with tests |
-| A referral without `consent.obtained_from` was refused | Agents had to fill a field the consent rules do not need | `serializers.py`, `submission.py`, with tests |
+Severity: **Critical** loses or duplicates a child's referral, or exposes case content; **High** stops
+or corrupts delivery, or lets a caller cause a server error; **Medium** wrongly refuses valid work or
+misleads an operator about delivery; **Low** is a cosmetic or efficiency fault. No defect rated Critical
+was found.
+
+| Defect | Severity | Effect before the fix | Fixed in |
+|---|---|---|---|
+| Unicode digits (such as `²`) passed the number checks on the feed `limit`, the `Content-Length` header and Primero's `Retry-After` | High: any caller could cause a server error, and a Primero reply could crash the client | A 500 error instead of a 400, or a crash reading a Primero reply | `queries.py`, `api/middleware.py`, `client/http.py`, with tests |
+| An identity-provider 429 or 5xx was treated as refused credentials | High: a short provider outage stopped all referrals although Primero was healthy | A short provider outage paused all sending for 30 minutes | `connectors/auth.py`, with tests |
+| A referral without `consent.obtained_from` was refused | Medium: valid referrals were wrongly refused | Agents had to fill a field the consent rules do not need | `serializers.py`, `submission.py`, with tests |
+| The generic REST connector's read-back named every sent field as not saved, not only the ones the destination dropped | Low: misleading detail, and the connector is not used by the Lesotho route | A misleading Needs Action detail | `connectors/rest.py`, with tests |
+| A token living 60 seconds or less was renewed on every request in the Primero identity-provider mode | Low: extra load only | One extra token request per call | `connectors/auth.py`, with a test |
+| REST schema uploads with a non-finite number or a YAML alias got the generic "valid JSON or YAML" message | Low: cosmetic | The specific reason was hidden from the operator | `connectors/rest_schema.py`, with tests |

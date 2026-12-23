@@ -15,7 +15,73 @@
 
 ---
 
+## Reviewer overview
+
+This page is for a reviewer who has not seen the gateway before. It says what the gateway does, what it does not do, which guarantees it gives and where each is described and tested. The numbered sections below hold the detail.
+
+### What the gateway does
+
+The OPENCHS Child Helpline gateway (the gateway) carries a referral from the OPENCHS helpline platform to the Lesotho Primero CPIMS+. When a helpline agent confirms a referral, OPENCHS sends it to the gateway's API. The gateway checks it, maps it to Primero's fields using a Ministry-approved mapping, stores it safely and returns at once. A separate worker then creates the case in Primero, refers it to the service's recipient, and sends later updates to the same case. OPENCHS reads the status of every step from the gateway.
+
+It is a store-and-forward service: Primero can be down for hours or days and the agent is never blocked and nothing is lost (§1.1, §3.1).
+
+```mermaid
+flowchart LR
+    OC["OPENCHS<br/>Child Helpline"] -->|"POST /referrals, /updates, /consent<br/>client key + Idempotency-Key"| API["Gateway API<br/>validate · map · check approvals"]
+    API -->|"one transaction:<br/>referral + operation + audit"| DB[("PostgreSQL<br/>queue · state · audit")]
+    DB --> WK["Worker<br/>claim · send · reconcile · retry"]
+    WK -->|"Primero API v2:<br/>create case · refer · update"| PR["Primero CPIMS+"]
+    WK -->|"outcome of each step"| DB
+    DB -->|"GET /operations · status feed<br/>optional signed callback"| OC
+```
+
+### What the gateway does not do
+
+| It does not | Detail |
+|---|---|
+| Decide what is sent | The Ministry owns the mapping. Every code-table row and every service recipient needs a recorded approval; until then the value is held, not guessed (§8.3, §8.4.3, [FIELD_MAPPING.md](FIELD_MAPPING.md)) |
+| Say the Ministry accepted a referral | `delivered` means the referral reached Primero. `business_status` is `not_confirmed` unless case progress is switched on (§6.3, §8.12) |
+| Read case content back from Primero | Only two statuses (referral status, case open or closed), and only when UNICEF approves it. Off by default (§8.12) |
+| Delete records in Primero | Withdrawn consent stops unsent work; delivered data stays (§6.3, [KNOWN_GAPS.md](KNOWN_GAPS.md) section 2) |
+| Re-refer a case | Refused: one live referral per case. Not built (§6.3, [KNOWN_GAPS.md](KNOWN_GAPS.md) section 1) |
+| Send attachments, recordings or the case plan | These paths are on a deny-list (§8.4.3) |
+| Send the supporting-material indicator | No rule writes it; it stays omitted (§8.4.8) |
+| Look up Primero's option IDs for each post | Approved, versioned code tables are used and checked against Primero's live configuration (§8.4.7) |
+| Act as an HTTP proxy | It holds durable state; it is not Kong or an nginx pass-through (§1.1) |
+
+### Guarantees
+
+| Guarantee | How it is kept | Where |
+|---|---|---|
+| No duplicate cases | The case UUID is derived from the client and the OPENCHS referral ID before the first attempt. Three idempotency layers. An uncertain outcome (timeout, lost reply) is checked in Primero before anything is resent; referrals are read before they are written | DD-05, DD-06, DD-07, §6.3, §8.5, §8.7 |
+| Nothing unapproved is sent | A value without an approved code-table row is held as `unmapped_value`. A service is inactive until it has an approved recipient. Production activation of a mapping needs two people. Protected and never-send fields are refused by name | §8.3, §8.4.3, §8.4.5 |
+| No case content in logs | Logs, alerts, audit events, metrics and API errors carry IDs, statuses and error classes only. A redacting filter backs this up | §13.1, §14.1 |
+| Encrypted payloads, deleted after delivery | Only the mapped payload is stored, encrypted (Fernet) and bound to its operation. It is removed when the operation is delivered or cancelled | §5.3, §13.2 |
+| Retries at 1, 5, 30 and 120 minutes | Four retries per operation at exactly those waits (jitter is opt-in). A permanent error is never retried | §10.4 |
+| Outages do not burn retries | A circuit breaker stops sending when Primero is unreachable, probes with back-off and resumes by itself. Accepted referrals are never discarded automatically | DD-13, §10.4 to §10.6 |
+| Tamper-evident audit chain | Every event is hash-chained; the database role cannot update or delete audit rows; the chain is verified daily | §8.9, §13.3 |
+
+### Where to find what
+
+| You want | Go to |
+|---|---|
+| The calls OPENCHS makes, with sample requests and responses | [API_GUIDE.md](API_GUIDE.md); the specification is [openapi.yaml](openapi.yaml); the contract is §6 |
+| Which OPENCHS field goes to which Primero field, and what is approved | [FIELD_MAPPING.md](FIELD_MAPPING.md) (generated from the mapping); the rules are §8.3 and §8.4 |
+| How to install, configure, rotate secrets and support the gateway | [SETUP_AND_SUPPORT.md](SETUP_AND_SUPPORT.md); the settings are §12 |
+| Environments, versions and secret stores | [ENVIRONMENTS.md](ENVIRONMENTS.md) |
+| What is not built, and what waits on others | [KNOWN_GAPS.md](KNOWN_GAPS.md) |
+| Test scenarios, with inputs, expected and actual results | [evidence/D3_TEST_REPORT.md](evidence/D3_TEST_REPORT.md); the test levels are §17 |
+| Security test results | [SECURITY_TEST_REPORT.md](SECURITY_TEST_REPORT.md); the design is §13 |
+| Status of the design review with Primero | [DESIGN_REVIEW.md](DESIGN_REVIEW.md) |
+| Deployment, acceptance and rollback of configured integrations | [GATEWAY_INTEGRATIONS_RUNBOOK.md](GATEWAY_INTEGRATIONS_RUNBOOK.md); [GATEWAY_SECURITY_REVIEW.md](GATEWAY_SECURITY_REVIEW.md) |
+| Data model, state machine, retries, concurrency | §5, §9, §10, §11 |
+| Alerts, the watchdog and the readiness check | §14.4 to §14.6 |
+
+---
+
 ## Contents
+
+[Reviewer overview](#reviewer-overview)
 
 1. [Introduction](#1-introduction)
 2. [System context](#2-system-context)
@@ -150,7 +216,7 @@ flowchart LR
 | DD-06 | Three idempotency layers: client `Idempotency-Key`, case UUID, subform `unique_id` | Payload hashing | Deterministic keys beat heuristics. Each layer protects one hop |
 | DD-07 | **Uncertain outcomes go to reconciliation, never to blind retry** | Retry everything | A timeout after sending may mean the case exists. We must check before resending |
 | DD-08 | Explicit, reviewed code tables in a **versioned YAML mapping file**; no name or fuzzy matching | Fetch lookups and match labels | The Lesotho lookups reuse stock IDs with rewritten labels (§8.4.4), so name matching would put wrong concerns on cases |
-| DD-09 | Secrets in environment / secret store only; **no web UI that edits `.env`**; read-only configuration status page instead | Admin UI to edit settings | Keeps credentials out of the web tier. Settings changes need a restart anyway. Mapping changes need review, not a form (§12.4) |
+| DD-09 | Secrets in the environment or in files from a secret store (`NAME` or `NAME_FILE`, §12.5) only; **no web UI that edits `.env`**; read-only configuration status page instead | Admin UI to edit settings | Keeps credentials out of the web tier. Settings changes need a restart anyway. Mapping changes need review, not a form (§12.4) |
 | DD-10 | Hash-chained, append-only audit table, with database grants preventing update/delete | Plain log files | Tamper evidence and queryability, with no sensitive content |
 | DD-11 | Status to OPENCHS by **polling** `GET /operations/{id}`, plus an **optional signed callback** | Callback only | Polling works with any OPENCHS deployment; the callback is an improvement when OPENCHS can receive it |
 | DD-12 | Referral (not transfer) in Primero, so the integration account keeps write access for Send Update | Transfer | Send Update needs write access to the case after acceptance. Must be confirmed with Primero (T-09, §18) |
@@ -242,7 +308,8 @@ flowchart TB
 
 ```
 apps/gateway/
-├── gateway/                    # Django project: settings, urls, wsgi, test_settings
+├── gateway/                    # Django project: settings, secret_store.py (NAME / NAME_FILE secrets), urls, wsgi
+├── docs/                       # this document and the other deliverable documents; openapi.yaml; evidence/
 ├── docker-compose.yml, docker-compose.prod.yml, Dockerfile, entrypoint.sh, .env.example, requirements/
 ├── deploy/                     # db_roles.sql, nginx/, backup.sh, restore.sh, maintenance.sh (§16)
 ├── scripts/                    # restore_drill.sh, key_fingerprint.py, demo.sh, openchs_send_referral.py
@@ -266,7 +333,7 @@ primero/
 │   ├── signing.py              # Standard Webhooks signature: sign, verify, new secret
 │   ├── client_secrets.py       # per-client signing secret, encrypted with the payload key
 │   ├── transport.py            # SSRF-safe sender: https, address checks, pinned connect, no redirects, caps
-│   └── sender.py               # outbox sender: claim with lease, retry with full jitter, give up and alert
+│   └── sender.py               # outbox sender: claim with lease, capped exponential backoff with full jitter, give up and alert
 ├── api/
 │   ├── authentication.py       # ClientKeyAuthentication (DRF), source-IP check
 │   ├── keys.py                 # client key format, hashing, constant-time compare
@@ -288,6 +355,7 @@ primero/
 │   ├── display_ids.py          # display-ID backfill (§10.6)
 │   ├── progress.py             # case progress poller: referral and case status from Primero (§8.12)
 │   └── retention.py            # purge of terminal operations and old audit events (§5.3)
+│   (also: routes.py, envelope.py, safeguarding.py, workbench*.py, reference_*.py, connection_config.py)
 ├── mapping/
 │   ├── schema.json             # JSON Schema for the mapping file
 │   ├── config.py               # MappingConfig, loader, CSV code tables with provenance, hash; serves the
@@ -296,12 +364,16 @@ primero/
 │   ├── transforms.py           # split_name, epoch_or_iso_to_date, lookup, trim, digits_only, ...
 │   ├── engine.py               # build_create(), build_update(), consent rules
 │   └── drift.py                # compare the mapping with live Primero forms, lookups, locations, users
-├── client/
-│   ├── http.py                 # PrimeroHttp: requests.Session, TLS policy, timeouts, classify()
-│   ├── auth.py                 # BasicAuth / SessionAuth / BearerAuth (PRIMERO_AUTH_MODE, §7)
-│   ├── api.py                  # PrimeroClient: create_case, refer_case, patch_case, get_case, list_referrals,
-│   │                           # get_forms, get_lookups, get_locations, get_referral_recipients, probe
-│   └── errors.py               # PrimeroError hierarchy
+├── connectors/                 # destination connectors (§8, Destination connectors)
+│   ├── auth.py                 # Authenticator, BasicAuth, BearerAuth: pause, credential re-read (§7.1)
+│   ├── errors.py               # error hierarchy (§10.1)
+│   ├── rest.py                 # generic REST connector
+│   └── primero/
+│       ├── connector.py, steps.py, schema.py, progress.py, config.py
+│       └── client/             # http.py (TLS policy, timeouts, classify), auth.py (SessionAuth, selection by
+│                               # PRIMERO_AUTH_MODE), api.py (PrimeroClient: create_case, refer_case, patch_case,
+│                               # get_case, list_referrals, get_forms, get_lookups, get_locations,
+│                               # get_referral_recipients, probe)
 ├── worker/
 │   ├── loop.py                 # Worker: run(), claim one operation, process(), drift gate, shutdown
 │   ├── queue.py                # claim with SKIP LOCKED, per-operation lease renewal, sweep, poison guard
@@ -311,7 +383,7 @@ primero/
 │   ├── circuit.py              # gateway-wide circuit breaker backed by GatewayState (single-flight probe)
 │   ├── drain.py                # backlog drain rate after an outage (token bucket in GatewayState)
 │   ├── recovery.py             # OutageRecovery: steps 1 to 4 of §10.6, run once when the circuit closes
-│   ├── backoff.py              # retry and probe delays with full jitter, caps
+│   ├── backoff.py              # full jitter (circuit and opt-in retry jitter), Retry-After cap, counter caps
 │   └── alert_eval.py           # alert rules
 ├── crypto/
 │   ├── payload.py              # PayloadCipher (MultiFernet, key ids)
@@ -330,7 +402,9 @@ primero/
 ├── templates/admin/primero/    # status, mapping, operator action and operation pages
 ├── management/commands/
 │   ├── primero_worker.py
-│   ├── primero_check.py        # readiness (config, DB, login, drift, heartbeat, audit chain)
+│   ├── primero_check.py        # deep check (config, DB, login, drift, heartbeat, audit chain)
+│   ├── primero_readiness.py    # read-only pre-go-live check, OK/FAIL per check (§14.6)
+│   ├── primero_watchdog.py     # gateway-down alert, run from cron on another machine (§14.5)
 │   ├── primero_discover.py     # report of a Primero instance's configuration with draft mapping rows
 │   ├── primero_mapping.py      # check / worksheet / show / activate / rollback / history
 │   ├── primero_ops.py          # bulk retry, revalidate, verify-since
@@ -581,7 +655,7 @@ Base path: `/api/primero/v1/`. Content type: JSON (UTF-8). Maximum body: 256 KB 
 
 | HTTP | `code` | When |
 |---|---|---|
-| 400 | `malformed_request` | Invalid JSON or wrong types, an invalid `changed_since` cursor or `limit` |
+| 400 | `malformed_request` | Invalid JSON or wrong types, an invalid `changed_since` cursor or `limit`, a missing or malformed `Idempotency-Key` (field `Idempotency-Key`, code `required` or `invalid`) |
 | 400 | `invalid_json` | JSON nested deeper than 32 levels |
 | 401 | `unauthenticated` | Missing, invalid or revoked key |
 | 403 | `forbidden` | IP not allowed or client inactive |
@@ -596,11 +670,12 @@ Base path: `/api/primero/v1/`. Content type: JSON (UTF-8). Maximum body: 256 KB 
 | 413 | `payload_too_large` | Body over the limit (checked from `Content-Length` and again on the bytes read) |
 | 415 | `unsupported_media_type` | Body is not `application/json` |
 | 422 | `validation_failed` | Business validation or mapping failed; `fields` lists every problem |
+| 422 | `consent_withdrawn` | Send Update for a referral whose stored consent is `withdrawn` or `declined` (§6.3) |
 | 422 | `idempotency_key_reused` | Same key, different body |
-| 422 | `service_inactive` | Service code unknown or inactive |
+| 422 | `service_inactive` | Service code unknown or inactive; on a routed source, a route code that is not the referral's route |
 | 429 | `throttled` | Rate limit (submissions and status reads have separate budgets), or too many failed authentications from one address; `Retry-After` is set |
 | 500 | `server_error` | Unexpected error; nothing about the request is echoed |
-| 503 | `not_ready` | Mapping failed to load or the gateway is in maintenance |
+| 503 | `not_ready` | No valid mapping is active, or the gateway is in maintenance |
 
 Every error the gateway produces, including DRF's own (parse errors, wrong media type, wrong method, throttling), uses this envelope. A path under `/api/primero/v1/` that matches no endpoint is answered `not_found` in the same envelope by a final catch-all route (so no route list leaks, even with `DEBUG` on); the project's `handler404` and `handler500` do the same for any other `/api/` path and for unhandled exceptions outside DRF. Paths outside `/api/` keep Django's default pages.
 
@@ -717,14 +792,14 @@ A replay with the same key and body returns the **same** body with HTTP 200.
 
 | Field | Type | Rules |
 |---|---|---|
-| `update.type` | enum | `supplementary_information`, `complete_partial`, `correction`, `re_referral` (others only if enabled in the mapping) |
-| `update.reason` | string | Required for `correction` and `re_referral` |
+| `update.type` | enum | `supplementary_information`, `complete_partial`, `correction` or `re_referral`. A type is accepted only if the mapping enables it (all but `re_referral` on the Lesotho mapping). `re_referral` is never accepted: it is not built |
+| `update.reason` | string | Up to 500 characters. Required for the types the mapping marks `requires_reason` (`correction`) |
 | `update.initiated_by` | string | Required |
-| `update.service_code` | string | Required for `re_referral` |
-| `consent` | object | Optional; same shape as `referral.consent`. See below |
+| `update.service_code` | string | Optional and not used: no service is sent on an update, because an update goes to the case the referral already created. A routed source that names a route other than the referral's gets 422 `service_inactive` (`update.route_code: mismatch`) |
+| `consent` | object | Optional; same shape as `referral.consent` (`obtained_from` is optional). See below |
 | `case` | object | Only the fields being added or changed |
 
-**As implemented (#40):** the `case` object may only contain top-level keys that an approved case rule maps (not the reference field, and not rules that depend on the referral envelope or a `when` condition, such as the reporter phone). A key on `protected_targets` or `never_send` is refused with `protected_field`, any other key with `not_updatable`; an update that maps to nothing gets `{"path": "case", "code": "required"}`. A disabled type gets `update.type: disabled`. `correction` adds a "Correction" note row built from `update.reason`. `re_referral` is refused with `update.type: not_supported` until its executor exists, and `complete_partial` reads the case first and writes only the targets that are still empty, so a value a Ministry user entered in the meantime is kept (audited as `kept_existing_values`). The idempotency fingerprint includes the `referral_ref`. The 409 is checked after the idempotency replay.
+**As implemented (#40):** the `case` object may only contain top-level keys that an approved case rule maps (not the reference field, and not rules that depend on the referral envelope or a `when` condition, such as the reporter phone). A key on `protected_targets` or `never_send` is refused with `protected_field`, any other key with `not_updatable`; an update that maps to nothing gets `{"path": "case", "code": "required"}`. A disabled type gets `update.type: disabled`. `correction` adds a "Correction" note row built from `update.reason`. `re_referral` is refused with `update.type: disabled` where the mapping disables it (the Lesotho mapping) and with `update.type: not_supported` where the mapping enables it (the mock mapping): either way it is 422 `validation_failed` and nothing is queued. `complete_partial` reads the case first and writes only the targets that are still empty, so a value a Ministry user entered in the meantime is kept (audited as `kept_existing_values`). The idempotency fingerprint includes the `referral_ref`. The 409 is checked after the idempotency replay.
 
 **Consent on updates (§8.6):** if the body carries `consent` with `status` `withdrawn` or `declined`, the update is refused with 422 `validation_failed` and the field issue `{"path": "consent.status", "code": "consent_withdrawn"}`, unless `lawful_basis` is `vital_interests` and `supervisor_authorised_by` names a supervisor. Nothing is queued.
 
@@ -732,7 +807,7 @@ A replay with the same key and body returns the **same** body with HTTP 200.
 
 **Identity fields.** `name_first`, `name_middle`, `name_last`, `sex`, `age`, `date_of_birth`, `estimated` and every target of a required profile are identity fields a Ministry user may have edited. A `supplementary_information` or `correction` update that carries a value for one is refused with `{"path": "<source path>", "code": "complete_partial_only"}`. A `complete_partial` update may carry them; the payload bundle lists them under `complete_partial_only`, and the executor must set them only while empty in Primero (fill, never overwrite). A `complete_partial` accepted for a partial referral clears `partial`.
 
-The referral's linkage must be `referred`, otherwise the request gets a 409 `referral_not_linked`. A `re_referral` creates a new `primero_referral` row with `parent_referral_id` and reuses the same `primero_case_uuid`, because it is a new referral on the existing case. The response is the same shape as Create.
+The referral's linkage must be `referred`, otherwise the request gets a 409 `referral_not_linked`. Re-referral (a new `primero_referral` row with `parent_referral_id` that reuses the same `primero_case_uuid`) is designed in the schema but not built; see [KNOWN_GAPS.md](KNOWN_GAPS.md) section 1. The response of an accepted update is the same shape as Create.
 
 #### `POST /referrals/{referral_ref}/consent` (Record consent decision)
 
@@ -820,9 +895,9 @@ Returns the linkage state, the Primero display ID, and the latest operation of e
 | Mode | Check |
 |---|---|
 | `?probe=live` | Process up |
-| `?probe=ready` | DB reachable, mapping loaded, a worker heartbeat in the last 2 minutes |
+| default (ready) | DB reachable, a valid mapping active, payload keys and UUID namespace parse, a worker heartbeat in the last 2 minutes |
 
-Returns 200 or 503 with `{"checks": {...}}`, with no data. It is allow-listed in nginx for the monitoring host.
+Returns 200 `{"status": "ok"}` or 503 `{"status": "not_ready"}`. The per-check detail (`checks`: `database`, `worker`, `circuit`, `primero_configured`, `mapping`, `drift`, `secrets`) is added only for an authenticated client or a caller on `PRIMERO_HEALTH_DETAIL_NETWORKS`; it holds states, never data. `?probe=live` checks the database only. It is allow-listed in nginx for the monitoring host.
 
 ### 6.4 Optional status callback to OPENCHS
 
@@ -882,8 +957,9 @@ and TLS 1.2 or newer apply.
 
 Rules that hold in every mode:
 - **`DELETE /tokens` is never called** (not even on shutdown): upstream's `expire_other_user_sessions` then expires every other session of that user, logging out all other gateway processes. `client.logout()` is a no-op.
-- **Account lockout:** Devise `:lockable` locks the account for 30 minutes after 6 failed logins, and with Basic every request is a login. A refused credential therefore **pauses**: the process stops sending credentials for `PRIMERO_AUTH_PAUSE_SECONDS` (default 1800), and the circuit opens with reason `auth` and probes no sooner than the same pause (audit `auth_paused`). A wrong password is never retried in a loop. Re-login on a 401 happens once, and only where a 401 can mean "session or token expired" (`session`, `idp` with client credentials).
+- **Account lockout:** Devise `:lockable` locks the account for 30 minutes after 6 failed logins, and with Basic every request is a login. A refused credential therefore **pauses**: the process stops sending credentials for `PRIMERO_AUTH_PAUSE_SECONDS` (default 1800), and the circuit opens with reason `auth` and probes no sooner than the same pause (audit `auth_paused`). A wrong password is never retried in a loop. Re-login on a 401 happens once, and only where a 401 can mean "session or token expired" (`session`, `idp` with client credentials); a changed secret file is tried once instead.
 - The circuit probe is unauthenticated (§7.3), so a probe can never count as a failed login.
+- **Rotation and revocation without a restart.** Each Primero credential (`PRIMERO_USERNAME`, `PRIMERO_PASSWORD`, `PRIMERO_BEARER_TOKEN`, `PRIMERO_IDP_CLIENT_ID`, `PRIMERO_IDP_CLIENT_SECRET`) is read from `NAME` or `NAME_FILE` (§12.5). It is re-read every `PRIMERO_CREDENTIAL_REFRESH_SECONDS` (default 300) and again on a 401. On a 401 the gateway re-reads the secret: if it changed, it retries once (a new login in `session` mode, a new token in `idp` mode); if not, it re-logs in once where that is meaningful (next rule) and otherwise pauses. It never loops. A changed credential lifts a pause, because the pause protected the old, refused one. A cached IdP token is discarded when the client secret changes. A revoked credential (the file emptied, removed or unreadable) stops sending at once: requests fail with `secret_unavailable` and the old value is never used.
 - Credentials and tokens live in process memory only and are never logged.
 
 ### 7.2 Calls
@@ -981,7 +1057,7 @@ Algorithm for create:
 }
 ```
 
-For updates it holds `{"patch": {"data": {...}}}`, or the referral part for re-referral.
+For updates it holds `{"patch": {"data": {...}}, "readback_fields": [...], "complete_partial_only": [...]}`. Re-referral is refused at intake, so no update bundle carries a referral part.
 
 ### 8.3 Mapping configuration (`mapping/config.py`)
 
@@ -1139,6 +1215,31 @@ Editors can also upload or paste synthetic create and update samples. Each draft
 
 The staff-only workbench is at `/admin/primero/workbench/`. Its draft endpoint at `/<draft-id>/api/` uses Django sessions, CSRF protection and the same draft service. Assign `primero-mapping-viewers`, `primero-mapping-editors` or `primero-mapping-approvers` to staff accounts. Draft edits, preview runs, submissions and reviews write audit events with a draft ID and action only.
 
+#### 8.4.7 Lookup IDs: approved code tables, not per-post queries
+
+The contract (#38, AC8) says the gateway queries CPIMS+ for lookup IDs. The gateway meets the aim of that clause, that every coded value on a case is one Primero really offers, with approved, versioned code tables that the drift check compares with Primero's live configuration. It does not query Primero for each post.
+
+**Why per-post lookups were not chosen.**
+
+| Reason | Consequence of a per-post lookup |
+|---|---|
+| Unapproved values could be sent | Matching an OPENCHS value to a Primero option by name finds *a* match, not the *approved* one. The Lesotho lookups reuse stock IDs with rewritten labels (§8.4.4), so a name match can put a wrong concern on a child's case (DD-08) |
+| No human approval | The Ministry approves each row (`approved_by`, `approved_on`) and a second person activates the mapping (§8.3). A lookup at send time has no approver and leaves no reviewed record of what was sent |
+| Latency and failure coupling | Every post would wait for extra reads of Primero, and a slow or refused read would fail a referral that is otherwise valid. Intake would depend on Primero being up, which DD-02 and DD-13 exist to avoid |
+| Not repeatable | The same input could map differently on two days. The mapping version and hash stamped on each operation (§8.3) could no longer explain what was sent |
+
+**How the live check works** (`mapping/drift.py`, `connectors/primero/schema.py`; findings in §8.4.5):
+
+1. The check reads, with the integration account and never case data: the case forms of the mapping's module (`GET /forms`), the lookups (`GET /lookups`), the locations (`GET /locations`) and the refer-to user list (`GET /users/refer-to`). Lookups and locations are read with `order_by=id` (§7.2). A refused location or refer-to read (403 or 404) is recorded as unverifiable, not as drift.
+2. For every lookup rule it takes the option list of the target field from the field's own `option_strings_source` (a lookup, inline options or `Location`) and checks each code-table row: the row's `primero_id` must be an option (`option_missing`) and its label must equal `expected_label`, ignoring case and spacing (`label_changed`). It also checks that every mapped target is a field of the module, that the consent basis options exist, and that each active service's service type and recipient exist.
+3. A finding on an approved row or an active service blocks; the same finding on an unapproved row is a warning. A blocking finding holds only the operations that carry the drifted field or option, at execute time, as `needs_action: mapping_drift` (§8.4.5). Nothing is sent with a value Primero no longer offers.
+4. It runs on the worker's first pass if the last check is older than `PRIMERO_DRIFT_CHECK_MINUTES` (default 60), then at that interval, and within a minute after the active mapping's hash changes, which is when a new mapping has been activated. A person can run it at once with `primero_check --drift` or from the status page. Before the first check has run there are no findings, so nothing is held on its account; run `primero_readiness` before go-live (§14.6). `primero_discover` fills `primero_id` and `expected_label` for new rows from the same reads.
+5. If Primero cannot be read, the previous result stands and the check is tried again next time.
+
+#### 8.4.8 Supporting-material indicator
+
+The indicator that supporting material exists is **never sent**. No mapping rule writes it, and the mapping files carry `flags.supporting_material_indicator: false` (§12.3), which nothing reads to switch it on. It stays omitted until all five SCOPE-003 conditions are proven and the Ministry names the target field. It is documented in this section, in [KNOWN_GAPS.md](KNOWN_GAPS.md) section 7 and in the mapping schema (§12.3); [FIELD_MAPPING.md](FIELD_MAPPING.md) lists no row for it.
+
 ### 8.5 Create Referral executor (`worker/executors.py`)
 
 Step machine; the `step` column is persisted after each successful step. **`refer` is always "read, then write"**: Primero has no uniqueness check on referrals (a repeated POST creates a second referral, a second alert and a second notification), so the step first lists the case's referrals and sends the POST only when ours is absent. This holds on every entry path: a fresh create, a 409 after a restore, a retry, an operator resolve.
@@ -1173,7 +1274,7 @@ Ordering: an update is claimable only when every earlier operation of the same r
 
 | Uncertain step | Check | Found | Not found | Check failed |
 |---|---|---|---|---|
-| `create_case` | `get_case(uuid)` | Verify our reference field → continue at `refer` | Resend create with the **same** UUID | Stay `unresolved`; retry the check on the jittered schedule |
+| `create_case` | `get_case(uuid)` | Verify our reference field → continue at `refer` | Resend create with the **same** UUID | Stay `unresolved`; repeat the check on the retry schedule (§10.4) |
 | `refer` | `list_referrals(uuid)` | Our referral present → `referred`, continue | Resend refer (once) | as above |
 | `patch` | `get_case(uuid, fields=…)`: our row `unique_id`s present; for guarded fields, non-empty | `done` | Resend the same PATCH | as above |
 
@@ -1219,14 +1320,29 @@ def record(event_type, actor_type, actor_id, *, referral=None, operation=None, d
   The lock is held only until commit; volume is low.
 - `data` is filtered against an allow-list of keys. Unknown keys are dropped and counted in a metric.
 - **Event types:**
-  - `referral_submitted`, `update_submitted`, `validation_rejected`, `operation_queued`;
-  - `attempt_started`, `step_succeeded`, `attempt_failed`;
-  - `marked_unresolved`, `reconciled`, `delivered`, `needs_action`, `failed`;
-  - `manual_retry`, `revalidated`, `manual_resolve`, `cancelled`, `verification_mismatch`;
-  - `config_loaded`, `config_drift`, `auth_paused`, `circuit_opened`, `circuit_closed`;
-  - `consent_recorded`, `requeued_after_outage`, `outage_recovered`;
-  - `callback_enabled`, `callback_secret_rotated`, `callback_disabled`, `callback_secrets_reencrypted` (by the operator, with `client_name`; `url_host` is the host of the callback URL, never the full URL, and no secret is ever recorded);
-  - `client_key_created`, `client_key_revoked`, `admin_viewed`, `purge_run`.
+  - intake: `referral_submitted`, `update_submitted`, `validation_rejected`, `operation_queued`, `consent_recorded`;
+  - delivery: `step_succeeded`, `attempt_failed`, `retry_scheduled`, `marked_unresolved`, `reconciled`, `delivered`, `needs_action`, `failed`, `verification_mismatch`;
+  - operator actions: `manual_retry`, `revalidated`, `manual_resolve`, `cancelled`, `requeued_after_outage`, `requeued_after_drift`;
+  - circuit and outage: `auth_paused`, `circuit_opened`, `circuit_closed`, `outage_recovered`;
+  - configuration: `config_loaded`, `config_drift`, `mapping_workbench`, `connection_config`, `reference_connection`;
+  - callbacks: `callback_enabled`, `callback_secret_rotated`, `callback_disabled`, `callback_secrets_reencrypted` (by the operator, with `client_name`; `url_host` is the host of the callback URL, never the full URL, and no secret is ever recorded);
+  - security and retention: `client_key_created`, `client_key_revoked`, `auth_failed`, `admin_login_failed`, `payload_keys_rotated`, `operator_created`, `admin_viewed`, `audit_viewed`, `purge_run`, `purge_checkpoint`;
+  - progress: `progress_changed` (§8.12).
+- `retry_scheduled` is written by the worker when an automatic retry is scheduled (data `step`, `attempt_no`, `duration_seconds`). `audit_viewed` is written when staff open the audit list (`reason_code` `list`) or one event (`reason_code` `detail` and `event_id`), with the staff user name and no case content. `attempt_started` is defined but nothing writes it: each attempt is recorded by its outcome instead.
+- **Contract events and what records them:**
+
+| Contract event | Audit event | Notes |
+|---|---|---|
+| initiate, confirm | `referral_submitted` | Fields `initiated_by` and `confirmed_at` |
+| submit | `operation_queued`, with `referral_submitted` or `update_submitted` | Written in the intake transaction |
+| acknowledge | `delivered` | Primero accepted the last step |
+| fail | `attempt_failed`, then `failed` | `failed` when the retry budget is used |
+| retry | `retry_scheduled` (automatic), `manual_retry` (operator) | |
+| manual action | `manual_retry`, `manual_resolve`, `cancelled` | With a reason code and the operator |
+| reconcile | `reconciled` | Step and reason code |
+| update | `update_submitted` | Update type and `initiated_by` |
+| configuration change | `config_loaded` | Mapping activation, with row counts only |
+
 - Consent and lawful-basis keys (`consent_status`, `previous_consent_status`, `lawful_basis`, `authorised_by`, `recorded_by`, `emergency`, `partial`, `supervisor_consulted`, `confirmed_at`, `initiated_by`, `openchs_client`, `cancelled_count`, `partial_missing_count`, `partial_missing_targets`) are allow-listed: metadata only, never case content or values.
 - Tamper evidence: besides the hash chain, a trigger rejects `UPDATE` and `DELETE` on the table; see §5.2 and §13.3. The purge job calls `allow_purge()` inside its own transaction.
 - `audit/verify.py` walks the chain and reports the first broken link (`primero_check --audit`).
@@ -1235,6 +1351,7 @@ def record(event_type, actor_type, actor_id, *, referral=None, operation=None, d
 ### 8.10 Admin and operator actions (`admin.py`)
 
 - Access needs staff status plus a group: `primero-viewers` may look only; `primero-operators` may also run the audited actions and the status-page tests (`primero_operator <name> [--viewer]`). Behind nginx protection (allow-list / SSO / 2FA at the proxy). Passwords need 12+ characters and pass Django's validators; sessions end after `ADMIN_SESSION_MINUTES` (30) of inactivity or when the browser closes. Failed admin logins are audited (`admin_login_failed`, user name only) and raise an `admin_login` alert at the threshold. Operator commands record the OS user or `--by`, never a fixed name.
+- **Audit trail visibility:** the audit trail is visible only to staff in the `primero-operators` or `primero-viewers` group (or superusers). Each opening of the list or of one event is itself recorded as `audit_viewed` with the staff user name and no case content. Events cannot be added, changed or deleted through the admin.
 - **Views:**
   - **Operations list:** filters by status, type, error class and age. Columns are metadata only.
   - **Operation detail:** attempts timeline and audit trail. **No payload viewer.**
@@ -1442,7 +1559,7 @@ PrimeroError                 # carries http_status, Primero's `status`, field (J
 
 | Condition | Class | Operation result | Agent sees |
 |---|---|---|---|
-| Connect failure (nothing sent), 429 | Transient | `retry_wait`, next attempt after the jittered schedule (`retries_used` + 1); after the last → `failed` + alert. A connect failure counts toward the circuit; if it opens, the operation waits with no retry consumed (§10.4). 429 never counts toward the circuit | Queued, then Failed only if Primero is otherwise working |
+| Connect failure (nothing sent), 429 | Transient | `retry_wait`, next attempt after the retry schedule (`retries_used` + 1, §10.4); after the last → `failed` + alert. A connect failure counts toward the circuit; if it opens, the operation waits with no retry consumed (§10.4). 429 never counts toward the circuit | Queued, then Failed only if Primero is otherwise working |
 | 502/503/504, timeout, reset **on a read** | Transient | As above; counts toward the circuit | Queued |
 | **Any 5xx or timeout on POST/PATCH** (502-504 included) | Uncertain | `unresolved` → reconcile, never a blind resend. 502-504 and timeouts also count toward the circuit; a plain 500 does not (it is usually one bad payload) | Needs Action until resolved |
 | 400, 403, 404, 422 | Permanent | `needs_action` with code and field. Never counts toward the circuit; a definite answer proves Primero is reachable and closes a half-open circuit | Needs Action |
@@ -1470,8 +1587,7 @@ Retries and outages are handled in two layers, described in §10.4.
 | `payload_unreadable` | The stored payload cannot be decrypted (key missing or changed), or it is bound to another operation or case (detail `binding`, §13.2) | Restore the key, or resubmit from OPENCHS |
 | `fields_not_saved` | Primero accepted the write but the read-back shows fields it did not keep (the integration role cannot write them), after a create or a PATCH | Fix the role or the form permissions in Primero, then retry. A held create is never referred; the retry writes the fields again and verifies before it refers (§8.5) |
 | `mapping_drift` | A drift finding affects what this operation would send (§8.4.5) | Fix the Primero configuration or the mapping; the operation is queued again by the next drift run that no longer reports the finding |
-
-`reconcile_ambiguous`, `poison_operation` and `payload_unreadable` are stored as plain strings; adding them to the `NeedsActionCode` choices needs a migration and is pending.
+| `consent_withdrawn` | Consent was withdrawn or declined after a create had already made a Primero call, so the next step (`refer`) was not taken (§11.5) | An operator decides with the Ministry; delivered data is never recalled |
 
 ### 10.4 Retry model
 
@@ -1485,10 +1601,10 @@ The gateway separates two kinds of trouble, because they need opposite handling:
 | Item | Rule |
 |---|---|
 | Trigger | Transient failure while the circuit is closed |
-| Schedule | Retry after 1, 5, 30 and 120 minutes (mapping file `retry.intervals_minutes`), measured from the failed attempt, each with **full jitter** (a random delay between 1 s and the interval) so waiting operations do not all hit a recovering Primero together. Probe delays are jittered the same way |
+| Schedule | Retry after exactly 1, 5, 30 and 120 minutes (mapping file `retry.intervals_minutes`; four retries), measured from the failed attempt. `retry.jitter: true` in the mapping's `retry` block opts in to full jitter: each wait is then a random time between 1 s and the interval. The default is `false`, because the contract states the waits. The circuit cooldown and the circuit probe delays always use jitter: that is outage pacing, not the per-operation retry wait. A capped `Retry-After` from Primero can still raise a wait above the interval (next row). Each scheduled retry is audited as `retry_scheduled` (§8.9) |
 | Budget | `retries_used` counts these failures. After the last interval → `failed`, alert, payload kept |
 | Rate limiting | A 429 or 503 with `Retry-After` waits at least that long, capped at `PRIMERO_RETRY_AFTER_CAP_SECONDS` (default 900), and **consumes budget** like any retry, so a server that keeps saying 429 ends in `failed` |
-| Uncertain outcomes | Never retried blindly. Reconciliation runs first (§8.7), on the same jittered schedule if the check itself fails |
+| Uncertain outcomes | Never retried blindly. Reconciliation runs first (§8.7); if the check itself fails, it is repeated on the same retry schedule |
 | Poison guard | An operation whose lease expired, or that crashed a worker, `PRIMERO_POISON_MAX_EXPIRIES` times (default 3, counted from the audit trail, no extra column) is parked as `needs_action: poison_operation` instead of looping. Counters are capped in code (`attempt_count`, `retries_used` stop at 30000) because the columns are small integers |
 | Permanent errors | Not retried (`needs_action`) |
 
@@ -1667,7 +1783,7 @@ All due times, leases and ordering use the database clock (`now()`), never worke
 
 | Tier | Content | Storage | Change process |
 |---|---|---|---|
-| 1. Secrets | Primero integration password, payload encryption keys, per-client callback signing secrets (encrypted in the database), alert webhook secret, DB password, Django secret key | Secret store or root-only environment file on the host, per environment | Operations procedure (rotation commands, §16.5). Never in Git, admin, logs or API responses |
+| 1. Secrets | Primero integration password, payload encryption keys, per-client callback signing secrets (encrypted in the database), alert webhook secret, DB password, Django secret key | Secret store, Docker or Kubernetes secrets (files read through `NAME_FILE`) or a root-only environment file on the host, per environment (§12.5, [ENVIRONMENTS.md](ENVIRONMENTS.md)) | Operations procedure (rotation, §12.5 and §16.5). Never in Git, admin, logs or API responses |
 | 2. Deployment settings | URLs, timeouts, worker sizing, retention, alert recipients, feature switches | Environment variables | Deployment change; visible read-only on the status page |
 | 3. Business configuration | Field rules, code tables, services and recipients, profiles, update types, retry intervals, deny-lists | `primero/config/lesotho.mapping.yaml` in Git | Pull request with review (code-table rows also need Ministry approval recorded in the file), then redeploy. No code change |
 
@@ -1677,11 +1793,12 @@ All due times, leases and ordering use the database clock (`now()`), never worke
 |---|---|---|---|---|
 | `PRIMERO_BASE_URL` | 2 | n/a | yes | e.g. `https://<lesotho-instance>/api/v2` |
 | `PRIMERO_USERNAME` | 2 | n/a | yes | Integration account |
-| `PRIMERO_PASSWORD` | **1** | n/a | yes | |
+| `PRIMERO_PASSWORD` | **1** | n/a | yes | `NAME_FILE` accepted (§12.5) |
 | `PRIMERO_CA_BUNDLE` | 2 | system | no | Custom CA path |
 | `PRIMERO_CONNECT_TIMEOUT` / `PRIMERO_READ_TIMEOUT` | 2 | 5 / 30 s | no | One call lasts at most their sum. The lease and the sweeper grace are checked against it at start-up (§11.2) |
 | `PRIMERO_AUTH_MODE` | 2 | `basic` | no | `basic`, `session` or `idp` (§7.1) |
 | `PRIMERO_AUTH_PAUSE_SECONDS` | 2 | 1800 | no | Pause after a refused login (Primero locks the account for 30 min after 6 failures) |
+| `PRIMERO_CREDENTIAL_REFRESH_SECONDS` | 2 | 300 | no | How often a running worker re-reads the Primero credentials from their source, so a rotated `NAME_FILE` takes effect without a restart (§7.1, §12.5). A 401 also triggers a re-read |
 | `PRIMERO_BEARER_TOKEN` | 2 | empty | yes | `idp` mode: a static Bearer token |
 | `PRIMERO_IDP_TOKEN_URL`, `_CLIENT_ID`, `_SCOPE` | 2 | empty | no | `idp` mode: client-credentials token endpoint of the identity provider |
 | `PRIMERO_IDP_CLIENT_SECRET` | 2 | empty | yes | `idp` mode |
@@ -1707,13 +1824,17 @@ All due times, leases and ordering use the database clock (`now()`), never worke
 | `PRIMERO_AUTH_FAIL_ALERT_THRESHOLD` / `PRIMERO_AUTH_FAIL_WINDOW_MINUTES` | 2 | 10 / 10 | no | Failed authentications within the window that open the `auth_failures` alert |
 | `PRIMERO_HEALTH_DETAIL_NETWORKS` | 2 | `127.0.0.1/32,::1/128` | no | Networks that see the `/health` detail without a client key |
 | `ADMIN_SESSION_MINUTES` | 2 | 30 | no | Admin idle timeout |
-| `DB_MIGRATE_USER` / `DB_MIGRATE_PASSWORD` (**1**) | 2 | empty | no | Schema-owner role used only by `entrypoint.sh` for migrations; the services run as `DB_USER` (§13.3) |
+| `DB_MIGRATE_USER` / `DB_MIGRATE_PASSWORD` (**1**) | 2 | empty | no | Schema-owner role used only by `entrypoint.sh` for migrations; the services run as `DB_USER` (§13.3). `DB_MIGRATE_PASSWORD_FILE` is supported for the migration step |
 | `GATEWAY_BIND` / `GATEWAY_PORT` | 2 | `127.0.0.1` / 8000 | no | Compose published address and port (loopback by default) |
 | `PRIMERO_ALERT_EMAILS` | 2 | empty | yes in prod | Comma-separated; empty: e-mail notifications off |
 | `PRIMERO_ALERT_WEBHOOK_URL` | 1 | empty | no | Webhook that receives alerts as JSON; empty: off |
 | `PRIMERO_ALERT_WEBHOOK_SECRET` | **1** | empty | with webhook | Signs the alert webhook body: header `X-Gateway-Signature: t=<unix>,v1=<HMAC-SHA256(secret, t + "." + body)>` (the status callback of §6.4 uses the Standard Webhooks headers and a per-client secret instead). Shown only as set / not set |
 | `PRIMERO_ALERT_WEBHOOK_TIMEOUT` | 2 | 5 s | no | Webhook timeout; TLS verification is always on |
 | `PRIMERO_ALERT_ENVIRONMENT` / `PRIMERO_ALERT_ADMIN_URL` | 2 | `gateway` / empty | no | Environment name and public base URL used for the admin link in notifications |
+| `PRIMERO_ALERT_NOTIFY_RESOLVED` | 2 | on | no | Send a "Resolved" message on the same channels when an alert that was notified clears (§14.4) |
+| `PRIMERO_WATCHDOG_HEALTH_URL` | 2 | empty | for the watchdog | Health URL that `primero_watchdog` calls (§14.5) |
+| `PRIMERO_WATCHDOG_TIMEOUT` | 2 | 10 s | no | Watchdog request timeout |
+| `PRIMERO_WATCHDOG_KEY_ENV` | 2 | empty | no | Name of an environment variable that holds an OPENCHS client key, so an outside watchdog sees the worker detail of `/health`. Only the name is a setting; the value is never stored |
 | `PRIMERO_ALERT_EVAL_SECONDS` / `PRIMERO_ALERT_RENOTIFY_MINUTES` | 2 | 60 s / 60 | no | Evaluator interval (0 disables it) and re-notify interval for an open alert |
 | `PRIMERO_UNRESOLVED_STUCK_MINUTES` / `PRIMERO_NEEDS_ACTION_BACKLOG_HOURS` / `PRIMERO_QUEUE_STALLED_MINUTES` | 2 | 30 / 4 / 10 | no | Thresholds of the §14.4 rules of the same names |
 | `PRIMERO_CIRCUIT_ALERT_MINUTES` / `PRIMERO_CIRCUIT_ESCALATE_HOURS` | 2 | 15 / 4,24 | no | Circuit open this long before the first notice; later escalations |
@@ -1740,7 +1861,7 @@ All due times, leases and ordering use the database clock (`now()`), never worke
 | `PRIMERO_PROGRESS_MINUTES` / `PRIMERO_PROGRESS_BATCH` / `PRIMERO_PROGRESS_STOP_DAYS` | 2 | 60 / 50 / 365 | no | Interval of the progress poll run by the scheduler (0 disables), the most referrals read per run, and the days after delivery beyond which a referral is no longer read (§8.12) |
 | `PRIMERO_ADMIN_LOCKOUT_FAILURES` / `PRIMERO_ADMIN_LOCKOUT_MINUTES` | 2 | 5 / 15 | no | Failed admin logins per user name inside the window before that user name is refused until the window ends; 0 disables (§13.1) |
 | `DB_STATEMENT_TIMEOUT_MS` / `DB_LOCK_TIMEOUT_MS` / `DB_IDLE_IN_TX_TIMEOUT_MS` | 2 | 30000 / 5000 / 60000 | no | PostgreSQL limits set on every session through the connection options (0 = none). `entrypoint.sh` raises them for the migration step and the `maintenance` service for the purge (§16.6) |
-| `MAINT_DB_USER` / `MAINT_DB_PASSWORD` (**1**) | 2 | `DB_USER` / `DB_PASSWORD` | in prod | Credentials the `maintenance` service gives to `primero_purge` (the `gateway_maint` role, §13.3) |
+| `MAINT_DB_USER` / `MAINT_DB_PASSWORD` (**1**) | 2 | `DB_USER` / `DB_PASSWORD` | in prod | Credentials the `maintenance` service gives to `primero_purge` (the `gateway_maint` role, §13.3). With `docker-compose.prod.yml` the password is the Docker secret `gateway_maint_db_password`, given to the service as `DB_PASSWORD_FILE` |
 | `PURGE_HOUR_UTC` | 2 | 2 | no | Hour (UTC) of the daily purge run by the `maintenance` service |
 | `NGINX_HTTP_BIND` / `NGINX_HTTPS_BIND` / `TLS_DIR` | 2 | `0.0.0.0` / `0.0.0.0` / `./deploy/nginx/tls` | no | `docker-compose.prod.yml`: published addresses of nginx and the directory with `fullchain.pem` and `privkey.pem` |
 | `BACKUP_DIR`, `BACKUP_AGE_RECIPIENT` or `BACKUP_GPG_RECIPIENT`, `BACKUP_RETENTION_DAYS`, `BACKUP_POST_HOOK`, `COMPOSE_DB_SERVICE`, `COMPOSE_FILES` | 2 | `./backups`, none, 14, none, none, none | recipient: yes | Read by `deploy/backup.sh` and `deploy/restore.sh` from their own environment, not by the gateway (§16.6). `RESTORE_AGE_IDENTITY`, `LIVE_DB`, `RESTORE_CONFIRM_LIVE` are the restore-side counterparts |
@@ -1789,8 +1910,8 @@ invalid vocabulary snapshots raise an alert without replacing a version or affec
 | `update_types` | Enable flags and rules per type |
 | `protected_targets` | Fields updates may never write |
 | `never_send` | Deny-list paths |
-| `retry` | `intervals_minutes: [1, 5, 30, 120]`. Operations-owned tuning, outside the Ministry-approved content |
-| `flags` | Feature switches, e.g. `supporting_material_indicator: false` |
+| `retry` | `intervals_minutes: [1, 5, 30, 120]` (the waits before each of the four retries) and `jitter` (boolean, optional, default `false`: exact waits; `true` makes each wait random up to its interval, §10.4). Operations-owned tuning, outside the Ministry-approved content |
+| `flags` | Feature switches, e.g. `supporting_material_indicator: false`; the indicator is never sent (§8.4.8) |
 
 Appendix B has a full example.
 
@@ -1812,9 +1933,34 @@ Mapping changes are safeguarding decisions that need review, not a form. The cos
 | Connection | Test connection reads Primero forms, a REST health resource or the reference tree root through the approved authentication. Admin reports an outcome and shows credential variable names with set or not set status. |
 | Drift | Last drift check time and result |
 | Worker | Heartbeats, versions, last claim time |
-| Queue | Counts by status, oldest due item, unresolved count, open alerts |
+| Queue | Counts by status, oldest due item, open alerts, and the headline counts below |
+
+Headline counts (metadata only):
+
+| Count | Meaning |
+|---|---|
+| Queue size | Operations still to be delivered: `queued`, `retry_wait` and `sending` |
+| Failed | Operations in `failed` |
+| Retries exhausted | Failed operations that used the mapping's whole retry budget |
+| Needs attention | `needs_action` plus `unresolved` |
+| Reconciliation backlog | `unresolved` operations, how many have been stuck longer than `PRIMERO_UNRESOLVED_STUCK_MINUTES`, and the age of the oldest |
+| Referrals with an unconfirmed case link | Referrals whose linkage is `unresolved`, or whose case exists but whose display ID has not been read back |
+
+In the Settings panel a secret variable shows `set`, `not set` or `invalid` (both `NAME` and `NAME_FILE` set, or an unreadable file).
 
 A second read-only page, `/admin/primero/mapping/`, shows the active mapping in detail (lookup tables, approval, services, live label status from the last drift result; §8.10). Both pages are linked from the admin index, and the status page links to the mapping page.
+
+### 12.5 Secrets from files, and rotation
+
+Every secret can be given as `NAME` (the value) or `NAME_FILE` (the path of a file that holds it), so Docker secrets, Kubernetes secrets and files written by a vault agent work unchanged (`gateway/secret_store.py`).
+
+- Setting both `NAME` and `NAME_FILE` is an error, never a silent preference. An empty value counts as unset. One trailing newline is removed from a file; nothing else is trimmed. A file is at most 64 KiB and must be UTF-8.
+- Secrets that accept `_FILE`: `SECRET_KEY`, `DB_PASSWORD`, `PRIMERO_USERNAME`, `PRIMERO_PASSWORD`, `PRIMERO_BEARER_TOKEN`, `PRIMERO_IDP_CLIENT_SECRET`, `PRIMERO_PAYLOAD_KEYS`, `PRIMERO_UUID_NAMESPACE`, `PRIMERO_ALERT_WEBHOOK_SECRET`, `PRIMERO_METRICS_TOKEN`, `EMAIL_HOST_PASSWORD`, `OPENCHS_REFSET_TOKEN`, and any outbound credential or certificate-path variable named in a destination.
+- The start-up check `primero.E015` stops the gateway when a secret has two sources or its file cannot be read. The admin status page shows such a variable as `invalid`.
+- **Rotation without a restart** works for the Primero credentials (§7.1) and for outbound credentials named by a destination (read on every request). Write the new value to a new file, `mv` it over the old one (atomic), and the running worker uses it within `PRIMERO_CREDENTIAL_REFRESH_SECONDS` or at the next 401. Then revoke the old credential in Primero or the identity provider.
+- **Emergency revocation:** empty or remove the file. Sending with the old value stops within the refresh interval, or at the next 401 (outbound credentials: at once).
+- **Restart needed:** `SECRET_KEY`, `DB_PASSWORD`, the payload keys, the UUID namespace and the alert, metrics and e-mail secrets are read at start. A plain environment variable of a running process cannot be rotated. There is no built-in vault client: a vault agent or the orchestrator writes the files.
+- `docker-compose.prod.yml` mounts one Docker secret per file under `/run/secrets/` and blanks the plain variable (§16.1). `entrypoint.sh` accepts `DB_MIGRATE_PASSWORD_FILE` for the migration step.
 
 ---
 
@@ -1828,12 +1974,13 @@ A second read-only page, `/admin/primero/mapping/`, shows the active mapping in 
 | Key leakage | Keys shown once at creation; hashed at rest; rotation and revocation command; `last_used_at` monitoring |
 | Replay / duplicate submissions | Idempotency keys + fingerprint |
 | Interception on configured outbound connections | TLS 1.2 or newer, verified server certificates, checked addresses, redirects disabled and optional client certificates on Primero and REST resource requests |
+| Secret handling | Secrets are held per environment in a secret store or Docker or Kubernetes secrets, rotatable and revocable (§12.5). Values never appear in logs, exceptions, `repr` or the admin, which shows `set`, `not set` or `invalid`. Rotation without a restart works for the file form of Primero and outbound credentials |
 | Credential exposure | Proposals store host-bound variable names. OAuth responses and credentials are used in process memory. Admin reports name and presence only. Missing enabled-connection names are reported at startup. |
 | Gateway account misuse in Primero | Dedicated least-privilege role: create, write approved forms, refer, read own records; no search, export, approval or admin |
 | Data exposure at rest | Only the mapped payload is stored, Fernet-encrypted, deleted on completion; encrypted backups |
 | Data exposure in logs / errors | Redacting filter and formatter on the root, Django and gunicorn loggers (`gunicorn.conf.py`); exceptions are logged as class name and stack frames only (no message, no locals); no body logging; Primero error `message` dropped; API errors carry field paths, not values |
 | Tampering with history | Hash-chained audit; DB role without UPDATE/DELETE on audit |
-| Operator abuse | Group-restricted admin behind nginx protection; no payload viewer; every view and action audited |
+| Operator abuse | Group-restricted admin behind nginx protection; no payload viewer; every view and action audited. The audit trail is visible only to the operators and viewers groups (or superusers), each opening is recorded as `audit_viewed`, and events cannot be added, changed or deleted through the admin |
 | Guessing an operator password | `primero/admin_lockout.py`: after `PRIMERO_ADMIN_LOCKOUT_FAILURES` (5) failed logins for one user name inside `PRIMERO_ADMIN_LOCKOUT_MINUTES` (15), that user name is refused until the window ends, even with the right password; a per-address counter with three times the limit stops one source cycling through user names. Counters are in the shared cache, a successful login clears the user's counter, a cache outage never locks anyone out. Built in instead of django-axes: no dependency or tables, and the failure is already audited (`admin_login_failed`, reason `bad_credentials` or `locked_out`) and alerted. A second factor is not built in: the admin lives behind the operator network allow-list in nginx (§16.2), and where a second factor is required it is enforced in front of nginx (VPN, an identity-aware proxy or client certificates) rather than by a TOTP library inside Django, which would add device tables and an enrolment flow for a handful of operators |
 | Case content flowing back from Primero | The progress poller (§8.12) reads two status values and stores nothing else: no notes, no rejection reasons, no case fields. Off until UNICEF approves it; audit data allows only `referral_status` and `case_status` |
 | Wrong data on a child's case | Reviewed code tables with expected labels; drift check; no guessing; deny-lists; protected targets |
@@ -1919,12 +2066,32 @@ All thresholds are configurable. Every alert is de-duplicated per `dedup_key` an
 | `circuit_open` | Circuit open for longer than 15 min; escalated again at 4 h and 24 h |
 | `undelivered_aging` | Any undelivered operation older than each `PRIMERO_UNDELIVERED_ALERT_DAYS` threshold |
 | `callback_backlog` | Callback outbox holds notifications older than 1 h (OPENCHS unreachable) |
+| `gateway_down` | Raised by `primero_watchdog` outside the gateway (§14.5); not stored in the gateway database |
 | `callback_failed` | A callback to a client was given up (attempts or age limit); one alert per client, resolved by the next delivered callback |
 | `backlog_draining` | Informational: an outage ended and *n* operations are queued for delivery; resolved when the drain finishes |
 | `config_drift` | Drift check failed |
 | `audit_chain_broken` | Verify job fails |
 
-**Implementation notes (alerts).** Notifications go out when an alert opens (after the transaction commits) and when the evaluator finds an open alert not notified for `PRIMERO_ALERT_RENOTIFY_MINUTES`. `last_notified_at` is set only when at least one channel accepted the message; if all fail, the next evaluation retries. No resolution notice is sent. `circuit_open` is notified only after `PRIMERO_CIRCUIT_ALERT_MINUTES`; the 4 h and 24 h escalations are separate alerts (`circuit_open:4h`, `circuit_open:24h`). `worker_down` is raised per stale heartbeat row by a surviving worker; rows older than 24 h are purged. `operation_failed`, `needs_action` and `config_drift` are raised where they happen; per-operation alerts are resolved by the evaluator once the operation leaves that status. `backlog_draining` is opened by the outage recovery (§10.6) and resolved when the drain ends, not by the evaluator; `audit_chain_broken` is raised and resolved by the audit chain verification, which the scheduler runs once a day and `primero_check --audit` runs on demand.
+**Implementation notes (alerts).** Notifications go out when an alert opens (after the transaction commits) and when the evaluator finds an open alert not notified for `PRIMERO_ALERT_RENOTIFY_MINUTES`. `last_notified_at` is set only when at least one channel accepted the message; if all fail, the next evaluation retries. A "Resolved" message goes to the same channels when an alert that was notified clears, unless `PRIMERO_ALERT_NOTIFY_RESOLVED` is off; an alert that never reached a channel sends none. A message holds only `event` (`opened` or `resolved`), `kind`, `dedup_key`, `occurrences`, `opened_at`, `resolved_at`, `environment` and the admin link; a failed delivery is logged by error class and never raised. `circuit_open` is notified only after `PRIMERO_CIRCUIT_ALERT_MINUTES`; the 4 h and 24 h escalations are separate alerts (`circuit_open:4h`, `circuit_open:24h`). `worker_down` is raised per stale heartbeat row by a surviving worker; rows older than 24 h are purged. `operation_failed`, `needs_action` and `config_drift` are raised where they happen; per-operation alerts are resolved by the evaluator once the operation leaves that status. `backlog_draining` is opened by the outage recovery (§10.6) and resolved when the drain ends, not by the evaluator; `audit_chain_broken` is raised and resolved by the audit chain verification, which the scheduler runs once a day and `primero_check --audit` runs on demand.
+
+### 14.5 Gateway-down watchdog
+
+A stopped gateway cannot alert about itself. `manage.py primero_watchdog` runs every minute from cron on **another machine**. It calls `PRIMERO_WATCHDOG_HEALTH_URL` and counts the gateway as down when the host is unreachable, the call times out, the answer is not 200, the database is unavailable or the worker heartbeat is stale. After 2 failures in a row (`--failures`) it sends `gateway_down` on the alert channels, repeats it every `PRIMERO_ALERT_RENOTIFY_MINUTES`, and sends a resolved message when the gateway recovers. It keeps its state in a local JSON file (`--state-file`), not in the gateway database, and exits 1 while the gateway is down. Messages carry the kind, a reason code, times and the environment name only. To see the worker detail from outside the internal network, set `PRIMERO_WATCHDOG_KEY_ENV` to the name of a variable holding a client key. A crontab example is in [SETUP_AND_SUPPORT.md](SETUP_AND_SUPPORT.md).
+
+### 14.6 Readiness check
+
+`manage.py primero_readiness [--json]` is a read-only pre-go-live check. It prints OK or FAIL for each check, with names and states only, and exits 1 when any check fails. It records no drift result, opens no alert and writes no audit event.
+
+| Check | Passes when | Fix for a FAIL |
+|---|---|---|
+| `database` | Reachable and no pending migration | `manage.py migrate` |
+| `settings` | Required settings and the named secret variables are present | Set the named variable |
+| `payload_keys` | `PRIMERO_PAYLOAD_KEYS` and the UUID namespace parse | Correct the secret |
+| `mapping` | A mapping is active and valid, with at least one active service | `primero_mapping activate` |
+| `primero` | An authenticated read-only `GET` of the forms succeeds (the built-in mock in mock mode) | Credentials, URL or network |
+| `drift` | The drift check (§8.4.5) finds nothing that blocks | The status page lists the findings |
+| `client_credential` | An active, unrevoked OPENCHS client key exists | `primero_client_key create <name>` |
+| `permission_groups` | The operator and viewer groups exist | `manage.py migrate` |
 
 ---
 
@@ -1957,6 +2124,8 @@ All thresholds are configurable. Every alert is de-duplicated per `dedup_key` an
 | `maintenance` | Same image; `sh deploy/maintenance.sh` (`docker-compose.prod.yml`) | The daily `primero_purge` at `PURGE_HOUR_UTC`, run with `DB_USER=MAINT_DB_USER` (`gateway_maint`, §16.6); `SKIP_MIGRATIONS=1` |
 
 `docker-compose.yml` is production-shaped (pinned images, no source mount, loopback ports, base requirements). Local development adds `docker-compose.override.yml` automatically (source mount, dev requirements, reload) with `.env.dev.example`; production runs `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build` with `.env.example` filled in (the production file adds `nginx` and `maintenance` and is never combined with the development override). The backend stays published on `127.0.0.1` only; `ALLOWED_HOSTS` lists the public name and `localhost` (the container health check), and Django trusts `X-Forwarded-Proto` for HTTPS and `X-Real-IP` only from `PRIMERO_TRUSTED_PROXY_IPS=172.28.10.2`.
+
+**Secrets in production.** `docker-compose.prod.yml` mounts one Docker secret per file from `deploy/secrets/` (override with `SECRETS_DIR`) at `/run/secrets/<name>` and sets the matching `<NAME>_FILE` variable on `backend`, `primero_worker`, `scheduler` and `callbacks`, blanking the plain `<NAME>` (§12.5). The files are `gateway_secret_key`, `gateway_db_password`, `gateway_migrate_db_password`, `gateway_maint_db_password`, `primero_username`, `primero_password`, `primero_payload_keys` and `primero_uuid_namespace`. Create them with mode 0400 or 0440 and never commit them. The `maintenance` service gets only `gateway_secret_key` and `gateway_maint_db_password`.
 
 ### 16.2 nginx
 
@@ -2044,7 +2213,9 @@ location /admin/ {
 | Evaluate alerts outside the worker | `primero_alerts [--loop]` (the `scheduler` service) |
 | Status callback of a client | `primero_callback_config enable <client> <url>` (prints the secret once) / `rotate` / `disable` / `show` / `reencrypt`; sending: `primero_callbacks [--loop]` (the `callbacks` service) |
 | Activate, roll back or list mappings | `primero_mapping activate --by A --approved-by B` / `rollback [--to HASH]` / `history` |
-| Rotate the Primero password | Update the secret → restart the worker and backend (the token provider logs in again) |
+| Rotate the Primero password | File form: write the new file and `mv` it over the old one; no restart (§12.5). Plain environment variable: update it and restart the worker and backend |
+| Check readiness before go-live | `primero_readiness [--json]` (§14.6) |
+| Alert when the gateway is down | `primero_watchdog` from cron on another machine (§14.5) |
 | Verify audit integrity | `primero_check --audit` |
 | Check readiness, including the drift check | `primero_check --all` |
 | Create an operator login for the admin | `primero_operator <username> [--viewer] [--by A]` (prints a one-time password) |

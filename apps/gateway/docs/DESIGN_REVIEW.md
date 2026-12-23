@@ -6,7 +6,7 @@ given (meeting minutes or a written reply). Nothing is recorded on anyone's beha
 
 ## Status
 
-| Item | Status (22 December 2026) |
+| Item | Status |
 |---|---|
 | Design document | Complete for D3. Section 1.2 sets the scope and section 18.2 lists the decisions still needed from other parties |
 | BITZ technical review | Internal; changes are made through reviewed pull requests |

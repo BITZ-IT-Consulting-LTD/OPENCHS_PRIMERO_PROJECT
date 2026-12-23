@@ -2,19 +2,20 @@
 
 The D3 outbound gateway (contract item 70). It receives authorised referral operations from OPENCHS and delivers them to the Primero CPIMS+ API v2 of the Lesotho deployment. It calls Primero directly; there is no OpenFN or X-Road in the path.
 
-The design is in [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md). It is the reference for every issue in Epic D3 (#60).
+The design is in [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md), which starts with a reviewer overview (what the gateway does, its guarantees and where to find what). It is the reference for every issue in Epic D3 (#60).
 
 ## Documentation
 
 | Document | For |
 |---|---|
 | [System design](docs/SYSTEM_DESIGN.md) and its [review record](docs/DESIGN_REVIEW.md) | How and why the gateway works; Primero's review |
-| [API guide](docs/API_GUIDE.md) | OPENCHS developers: every call with sample requests and responses |
+| [API guide](docs/API_GUIDE.md) and [openapi.yaml](docs/openapi.yaml) | OPENCHS developers: every call with sample requests and responses; the machine-readable specification |
 | [Field mapping](docs/FIELD_MAPPING.md) | Each OPENCHS field, its CPIMS+ field and its Ministry approval (generated from the mapping) |
 | [Setup, configuration and support](docs/SETUP_AND_SUPPORT.md) | Installing, configuring and running the gateway; alerts and what to do |
 | [Environments and versions](docs/ENVIRONMENTS.md) | Where the gateway runs and on what |
 | [Known gaps](docs/KNOWN_GAPS.md) | Re-referral, record deletion, key rotation, and what waits on others |
-| [Test evidence](docs/evidence/README.md) | Scenario test data, the generated test report and the Lesotho results |
+| [Test evidence](docs/evidence/README.md) and [D3 test report](docs/evidence/D3_TEST_REPORT.md) | Scenario test data, the generated test report and the Lesotho results |
+| [Security test report](docs/SECURITY_TEST_REPORT.md) | Security tests and their results |
 | [Security controls](docs/GATEWAY_SECURITY_REVIEW.md) | Admin, approval and outbound connection controls |
 
 ## Gateway integrations runbook
@@ -36,7 +37,7 @@ curl http://localhost:8000/api/primero/v1/health
 
 `/health` answers only `{"status": ...}` to callers outside the internal network; the per-check detail goes to localhost, `PRIMERO_HEALTH_DETAIL_NETWORKS` and clients with a key. It reports not ready until a worker heartbeat is fresh.
 
-A deployed gateway uses the secure defaults instead: `cp .env.example .env`, fill in every secret, and run `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build` (the development override is skipped: pinned images, no source mount, `DEBUG=False`, mock off, nginx in front, and the daily `maintenance` job). In production `manage.py check` refuses to start with an unsafe setting (DEBUG or mock on, `http://` Primero URL, wildcard `ALLOWED_HOSTS`, missing secrets, insecure cookies). nginx (`deploy/nginx/gateway.conf`) terminates TLS and holds the allow-lists for the OPENCHS API, `/admin/`, `/health` and `/metrics`; replace the example addresses in `deploy/nginx/allow-*.inc`. Backups: `deploy/backup.sh` (encrypted `pg_dump`), `deploy/restore.sh`, and `scripts/restore_drill.sh` to rehearse a restore (design section 16.6). Database roles: `deploy/db_roles.sql` creates `gateway_migrate`, `gateway_app` and `gateway_maint`; set `DB_USER=gateway_app` and `DB_MIGRATE_USER=gateway_migrate` (migrations only), and run `primero_purge` as `gateway_maint`. The bundled `db` service is a single-owner development database.
+A deployed gateway uses the secure defaults instead: `cp .env.example .env`, fill in the settings, supply each secret as a file (`NAME_FILE`, mounted by `docker-compose.prod.yml` from `deploy/secrets/`; see [setup](docs/SETUP_AND_SUPPORT.md) section 2.1), run `manage.py primero_readiness`, and run `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build` (the development override is skipped: pinned images, no source mount, `DEBUG=False`, mock off, nginx in front, and the daily `maintenance` job). In production `manage.py check` refuses to start with an unsafe setting (DEBUG or mock on, `http://` Primero URL, wildcard `ALLOWED_HOSTS`, missing secrets, insecure cookies). nginx (`deploy/nginx/gateway.conf`) terminates TLS and holds the allow-lists for the OPENCHS API, `/admin/`, `/health` and `/metrics`; replace the example addresses in `deploy/nginx/allow-*.inc`. Backups: `deploy/backup.sh` (encrypted `pg_dump`), `deploy/restore.sh`, and `scripts/restore_drill.sh` to rehearse a restore (design section 16.6). Database roles: `deploy/db_roles.sql` creates `gateway_migrate`, `gateway_app` and `gateway_maint`; set `DB_USER=gateway_app` and `DB_MIGRATE_USER=gateway_migrate` (migrations only), and run `primero_purge` as `gateway_maint`. The bundled `db` service is a single-owner development database.
 
 | Service | Role |
 |---|---|
@@ -84,7 +85,7 @@ To follow the same referrals in the browser, create an operator login and open t
 docker compose exec backend python manage.py primero_operator demo.operator   # prints a one-time password
 ```
 
-- http://localhost:8000/admin/primero/status/ : readiness, mapping version, queue counts, workers, open alerts, settings (secrets shown only as set / not set) and a **Test connection** button.
+- http://localhost:8000/admin/primero/status/ : readiness, mapping version, queue counts, workers, open alerts, settings (secrets shown only as set / not set / invalid) and a **Test connection** button.
 - http://localhost:8000/admin/primero/operation/ : every operation with its status, step and error class. Open one to see each call to Primero and the audit trail. No payload or case content is shown.
 - http://localhost:8000/admin/primero/referral/ : OPENCHS referral ↔ Primero case ID, linkage state.
 
@@ -176,6 +177,8 @@ The full module tree is in section 4.3 of the design. What this version covers, 
 |---|---|
 | `python manage.py primero_client_key create <name> [--allowed-ip <ip>]` | Issue a key for a calling system (shown once). Also `rotate`, `revoke`, `list` |
 | `python manage.py primero_check [--audit] [--drift] [--all]` | Readiness: database, worker, circuit, settings, mapping file; `--audit` verifies the audit chain; `--drift` logs in and compares the mapping with Primero's forms, lookups and recipients |
+| `python manage.py primero_readiness [--json]` | Read-only pre-go-live check: OK or FAIL for the database, settings, payload keys, mapping, Primero login, drift, client key and permission groups; exit 1 on any FAIL (design section 14.6) |
+| `python manage.py primero_watchdog [--failures N] [--state-file F]` | Alert when the gateway is down. Run every minute from cron on another machine, with `PRIMERO_WATCHDOG_HEALTH_URL` set (design section 14.5) |
 | `python manage.py primero_mapping check [--file P]` / `activate [--file P] --by U [--approved-by U2]` / `rollback [--to HASH]` / `history` / `worksheet TABLE --out P [--codes J] [--level N]` / `show TABLE [--active]` | Validate, activate and roll back the mapping; export a lookup table as a CSV to fill in; print a table (codes and labels only) |
 | `python manage.py primero_scheduler [--loop]` | The `scheduler` service: alert evaluation (opens `worker_absent` when no worker is alive), the display-ID backfill, the case progress poll and the daily audit chain verification (`audit_chain_broken`). `primero_alerts` runs the alert rules alone |
 | `python manage.py primero_backfill_display_ids [--batch N] [--dry-run]` | Fill in missing Primero case display IDs (reads `case_id_display` only, never overwrites) |
