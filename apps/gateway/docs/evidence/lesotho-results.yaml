@@ -41,3 +41,9 @@ results:
       The Lesotho system presents a valid public certificate. The refusal of an untrusted certificate and
       of TLS older than 1.2 is shown against a local test server; the TLS version used on Lesotho is
       recorded with the first authenticated call (#22).
+  SEC-06:
+    status: not_run
+    reason: >-
+      The check on Lesotho is that only the approved synthetic dataset is loaded in the joint test
+      environment. It waits on the Ministry's approval of the dataset (docs/evidence/SYNTHETIC_DATASET.md)
+      and on the integration account (#22, #37).

@@ -168,6 +168,12 @@ scenarios:
     supporting:
       - primero/tests/test_consent.py::test_never_send_content_can_not_be_sent
 
+  - id: MAP-06
+    title: Supporting-material indicator is never sent
+    inputs: [REF-01_complete.json]
+    covers: ["#38", SCOPE-003]
+    test: primero/tests/test_d3_scenarios.py::test_map_06_the_supporting_material_indicator_is_never_sent
+
   # -- Updates ------------------------------------------------------------------------------------
   - id: UPD-01
     title: Extra information
@@ -304,6 +310,7 @@ scenarios:
   - id: SEC-03
     title: Invalid certificate and old TLS
     inputs: []
+    inputs_note: none (a local TLS server)
     covers: ["#37", S-05]
     test: primero/tests/test_d3_scenarios.py::test_sec_03_untrusted_certificate_and_old_tls_are_refused
     supporting:
@@ -328,3 +335,14 @@ scenarios:
       - primero/tests/test_audit.py::test_redaction_removes_secrets_and_content
       - primero/tests/test_observability_logging.py::test_secrets_in_messages_and_extras_are_masked
       - primero/tests/test_alerts.py::test_no_case_content_in_messages
+
+  - id: SEC-06
+    title: Only the approved synthetic dataset
+    inputs: []
+    inputs_note: every file in test-data/ and ../examples/ ([rules](SYNTHETIC_DATASET.md))
+    covers: ["#46", S-08, DSR-11]
+    test: primero/tests/test_d3_scenarios.py::test_sec_06_only_the_approved_synthetic_dataset_is_in_the_evidence_data
+    supporting:
+      - primero/tests/test_synthetic_dataset.py::test_every_file_follows_the_dataset_rules
+      - primero/tests/test_synthetic_dataset.py::test_a_real_looking_value_breaks_its_rule
+      - primero/tests/test_synthetic_dataset.py::test_a_field_that_is_not_on_the_approved_list_is_refused

@@ -824,3 +824,52 @@ def test_sec_05_logs_and_audit_hold_no_child_details(api, worker, caplog):
         assert value not in logged, value
         assert value not in audited, value
     assert verify_chain().ok
+
+
+@pytest.mark.scenario("SEC-06")
+def test_sec_06_only_the_approved_synthetic_dataset_is_in_the_evidence_data():
+    """Steps: read every JSON request body in docs/evidence/test-data and docs/examples; check each field against the
+    dataset rules (docs/evidence/SYNTHETIC_DATASET.md); then feed a real-looking name, phone number, address,
+    identifier and narrative to the same rules.
+    Expected: every file follows the rules; each real-looking value is refused, naming the field path and the rule
+    and never the value."""
+    from .synthetic_rules import violations
+
+    folders = [DATA, Path(settings.BASE_DIR) / "docs" / "examples"]
+    files = sorted(f for folder in folders for f in folder.glob("*.json"))
+    assert len(files) >= 25
+    for file in files:
+        assert violations(json.loads(file.read_text(encoding="utf-8"))) == [], file.name
+
+    body = load("REF-01_complete.json")
+    body["case"]["clients"][0].update(contact_fullname="Alice Smith", contact_location_id_2="12 Main Road")
+    body["case"].update(reporter_phone="5551234567", narrative="The child told the helpline about home.")
+    body["referral"].update(initiated_by="alice.smith", abr_id="987654300045")
+    found = violations(body)
+    for rule in ("R2", "R3", "R4", "R6", "R7", "R8"):
+        assert any(f": {rule} " in line for line in found), rule
+    assert not any("Alice" in line or "5551234567" in line for line in found)
+
+
+@pytest.mark.scenario("MAP-06")
+def test_map_06_the_supporting_material_indicator_is_never_sent(api, worker):
+    """Steps: POST REF-01_complete.json with a supporting-material indicator added under several names in the
+    referral, the case and the child; run the worker; read what Primero holds and every body the gateway sent.
+    Expected: delivered; no field named for supporting material, and none of the values sent under those names,
+    reaches Primero; the shipped mappings keep the indicator switched off (SCOPE-003 is not decided)."""
+    names = ("supporting_material_indicator", "supporting_material", "has_supporting_material")
+    marker = "SYNTHETIC-MARKER-SUPPORT"
+    body = load("REF-01_complete.json")
+    for name in names:
+        body["referral"][name] = marker
+        body["case"][name] = marker
+        body["case"]["clients"][0][name] = marker
+    op = deliver(api, worker, body, "scenario-map-06")
+
+    case = primero_case(op)
+    sent = json.dumps(case, default=str).lower()
+    assert "supporting" not in sent and marker.lower() not in sent
+    assert store.case_count() == 1 and store.referral_count() == 1
+    config = Path(settings.BASE_DIR) / "primero" / "config"
+    for mapping in ("mock.mapping.yaml", "lesotho.mapping.yaml"):
+        assert "supporting_material_indicator: false" in (config / mapping).read_text(encoding="utf-8")
