@@ -1,0 +1,1075 @@
+openapi: 3.1.0
+info:
+  title: "OPENCHS to Primero CPIMS+ gateway: inbound API"
+  version: "1.0.0"
+  summary: The API the OPENCHS helpline system calls to refer a child to a Primero case management service.
+  description: |
+    The gateway accepts a referral from OPENCHS, keeps it safely in a queue and delivers it to Primero
+    (CPIMS+). Every call is authenticated with a client key, every create, update and consent call
+    carries an `Idempotency-Key`, and every error leaves in the same envelope.
+
+    **Accepted is not delivered.** `202` means the gateway holds the request. Follow the operation with
+    `GET /operations/{operation_id}` or the status feed to learn whether Primero has it. `delivered`
+    means the case reached Primero, never that the Ministry accepted the referral: that is
+    `business_status`.
+
+    **No case content in responses.** Names, narratives, phone numbers and ABR IDs are never echoed in a
+    response, log or audit record. Errors name the field path and a code, never the submitted value.
+
+    Besides the codes listed per call, any call can answer `405 method_not_allowed` (a method the path does
+    not offer), `404 not_found` (a path that does not exist) and `500 server_error`, in the same envelope.
+
+    The contract in prose is section 6 of `SYSTEM_DESIGN.md`; the walk-through with captured responses is
+    `API_GUIDE.md`. All examples here use synthetic data only.
+servers:
+  - url: https://{host}/api/primero/v1
+    description: The gateway for an environment. The address of each environment is given to the calling system, not published.
+    variables:
+      host:
+        default: gateway.example.test
+        description: Placeholder host name.
+security:
+  - clientKey: []
+tags:
+  - name: Referrals
+    description: Create a referral, check it first, send updates and record consent.
+  - name: Status
+    description: Follow what happened to a referral or an operation.
+  - name: Reference
+    description: The services OPENCHS may offer.
+  - name: Operations
+    description: Health of the gateway.
+
+paths:
+  /health:
+    get:
+      tags: [Operations]
+      operationId: getHealth
+      summary: Liveness and readiness
+      description: |
+        No authentication. Anyone gets `{"status"}`; the per-check `checks` object is returned only to an
+        authenticated client or a caller on the internal network. `?probe=live` checks the database only
+        (for the container health check). Answers `503` with `not_ready` status when not ready. This
+        endpoint answers in this plain shape, not in the error envelope.
+      security: []
+      parameters:
+        - name: probe
+          in: query
+          required: false
+          description: "`live` checks the database only."
+          schema: {type: string, enum: [live]}
+      responses:
+        "200":
+          description: Ready.
+          headers: &common-headers
+            X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Health"}
+              examples:
+                public: {summary: Caller without detail access, value: {status: ok}}
+                detailed:
+                  summary: Authenticated client or internal network
+                  value:
+                    status: ok
+                    checks: {database: ok, worker: ok, circuit: closed, primero_configured: true, mapping: ok, drift: ok, secrets: ok}
+        "503":
+          description: Not ready (database down, no fresh worker heartbeat, invalid mapping or secrets).
+          headers: *common-headers
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Health"}
+              example: {status: not_ready}
+
+  /services:
+    get:
+      tags: [Reference]
+      operationId: listServices
+      summary: List the services that may be offered on the Refer screen
+      description: |
+        Offer only services with `active: true`. A client with routing enabled sees one entry per approved
+        route (`code`, `destination`, `mapping_version`) and `mapping_version` at the top is `null`.
+        `version` and `name` are aliases of `mapping_version` and `label`.
+      responses:
+        "200":
+          description: The services.
+          headers: *common-headers
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ServiceList"}
+              example:
+                mapping_version: mock-1.0.0
+                version: mock-1.0.0
+                services:
+                  - {code: child_protection_service, name: Child protection, label: Child protection, active: true}
+                  - {code: health_medical_service, name: Health and medical care, label: Health and medical care, active: true}
+                  - {code: legal_assistance_service, name: Legal assistance, label: Legal assistance, active: false}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "429": {$ref: "#/components/responses/Throttled"}
+        "503": {$ref: "#/components/responses/NotReady"}
+
+  /referrals/validate:
+    post:
+      tags: [Referrals]
+      operationId: validateReferral
+      summary: Check a referral without sending it
+      description: |
+        A dry run of `POST /referrals` with the same body. Needs no `Idempotency-Key`. Answers `200` for
+        any well-formed JSON body, with every problem listed at once in `issues`; nothing is stored,
+        queued or sent. `sending_blocked: true` means the drift check is holding delivery: a valid
+        referral is then accepted but waits in the queue.
+      requestBody: {$ref: "#/components/requestBodies/CreateReferral"}
+      responses:
+        "200":
+          description: The result of the check.
+          headers: *common-headers
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ValidationResult"}
+              examples:
+                valid: {value: {valid: true, mapping_version: mock-1.0.0, sending_blocked: false, issues: []}}
+                invalid:
+                  value:
+                    valid: false
+                    mapping_version: mock-1.0.0
+                    sending_blocked: false
+                    issues: [{path: referral.abr_id, code: invalid_abr_id}]
+        "400": {$ref: "#/components/responses/MalformedRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "406": {$ref: "#/components/responses/NotAcceptable"}
+        "411": {$ref: "#/components/responses/LengthRequired"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "415": {$ref: "#/components/responses/UnsupportedMediaType"}
+        "429": {$ref: "#/components/responses/Throttled"}
+        "503": {$ref: "#/components/responses/NotReady"}
+
+  /referrals:
+    post:
+      tags: [Referrals]
+      operationId: createReferral
+      summary: Create Referral
+      description: |
+        Validates the referral and queues it for delivery. Nothing is sent to Primero during the call.
+        One `Idempotency-Key` per agent confirmation: the same key and the same body replays the original
+        answer with `200` and queues nothing new; the same key with a different body is `422
+        idempotency_key_reused`. The same OPENCHS referral under a new key is `409 duplicate_referral`,
+        and a second referral for a case that already has one is `409 case_already_referred`.
+        Store `referral_ref`: every later call uses it.
+      parameters:
+        - {$ref: "#/components/parameters/IdempotencyKey"}
+        - {$ref: "#/components/parameters/RequestIdHeader"}
+      requestBody: {$ref: "#/components/requestBodies/CreateReferral"}
+      responses:
+        "200":
+          description: "A resend of an accepted request (same key, same body): the original answer, nothing new queued."
+          headers: *common-headers
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/IntakeAccepted"}
+              example: &intake-example
+                operation_id: 44bbca03-21cb-4147-bfb5-2e90eb53bfc1
+                referral_ref: LSR-01MAEWKTEXHD5V0YEFJE8SZN12
+                status: queued
+                business_status: not_confirmed
+                progress: null
+                status_url: /api/primero/v1/operations/44bbca03-21cb-4147-bfb5-2e90eb53bfc1
+        "202":
+          description: Accepted and queued. Delivery to Primero follows.
+          headers: *common-headers
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/IntakeAccepted"}
+              example: *intake-example
+        "400": {$ref: "#/components/responses/MalformedRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "406": {$ref: "#/components/responses/NotAcceptable"}
+        "409":
+          description: |
+            `duplicate_referral`: this OPENCHS referral was already submitted under another key.
+            `case_already_referred`: the OPENCHS case already has a referral (re-referral is not supported).
+          headers: *common-headers
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+              examples:
+                duplicate_referral:
+                  value:
+                    error:
+                      code: duplicate_referral
+                      message: This OPENCHS referral was already submitted.
+                      request_id: 8fb2a4d36afe45c29ab1855614a88787
+                      fields: [{path: referral.openchs_referral_id, code: already_submitted}]
+        "411": {$ref: "#/components/responses/LengthRequired"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "415": {$ref: "#/components/responses/UnsupportedMediaType"}
+        "422":
+          description: |
+            The referral is missing required information or has an unmapped value (`validation_failed`),
+            the service is unknown or inactive (`service_inactive`), or the key was reused with another body
+            (`idempotency_key_reused`).
+          headers: *common-headers
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+              examples:
+                validation_failed:
+                  value:
+                    error:
+                      code: validation_failed
+                      message: The referral is missing required information.
+                      request_id: 5e72cdc559b443ff83c97aa8b20964a8
+                      fields:
+                        - {path: "case.clients[0].contact_age", code: required}
+                        - {path: "case.clients[0].contact_fullname", code: required}
+                        - {path: "case.clients[0].contact_sex_id", code: required}
+        "429": {$ref: "#/components/responses/Throttled"}
+        "503": {$ref: "#/components/responses/NotReady"}
+
+  /referrals/{referral_ref}:
+    get:
+      tags: [Status]
+      operationId: getReferral
+      summary: Referral state and its latest operations
+      description: Only this client's referrals; another client's referral is `404`, exactly as if it did not exist. Counted on the status budget.
+      parameters:
+        - {$ref: "#/components/parameters/ReferralRef"}
+      responses:
+        "200":
+          description: The referral.
+          headers: *common-headers
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Referral"}
+              example:
+                referral_ref: LSR-01MAEWKTEXHD5V0YEFJE8SZN12
+                openchs_referral_id: SYN-REF-01-1
+                service_code: health_medical_service
+                linkage_state: referred
+                business_status: not_confirmed
+                progress: null
+                consent: {status: given, lawful_basis: consent}
+                emergency: false
+                partial: false
+                primero_case_display_id: MK-00001
+                latest_operations:
+                  create_referral:
+                    operation_id: 44bbca03-21cb-4147-bfb5-2e90eb53bfc1
+                    referral_ref: LSR-01MAEWKTEXHD5V0YEFJE8SZN12
+                    type: create_referral
+                    update_type: null
+                    status: delivered
+                    display_status: Delivered
+                    business_status: not_confirmed
+                    progress: null
+                    primero_case_display_id: MK-00001
+                    attempts: 1
+                    needs_action: null
+                    updated_at: "2026-12-22T12:46:25.526552+00:00"
+                  send_update: null
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "406": {$ref: "#/components/responses/NotAcceptable"}
+        "429": {$ref: "#/components/responses/Throttled"}
+
+  /referrals/{referral_ref}/updates:
+    post:
+      tags: [Referrals]
+      operationId: sendUpdate
+      summary: Send Update
+      description: |
+        More information, completion of a partial referral, or a correction. Accepted only once the
+        referral has a confirmed Primero case (`409 referral_not_linked` before that: send it again after
+        the create shows Delivered). Updates to one referral are delivered in the order accepted.
+        `correction` needs a `reason`. `re_referral` is not built and is refused with `422
+        validation_failed` (`update.type`, `not_supported`). After consent was withdrawn or declined,
+        updates are refused with `422 consent_withdrawn`.
+      parameters:
+        - {$ref: "#/components/parameters/ReferralRef"}
+        - {$ref: "#/components/parameters/IdempotencyKey"}
+        - {$ref: "#/components/parameters/RequestIdHeader"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SendUpdateRequest"}
+            examples:
+              supplementary_information:
+                summary: UPD-01, more information (docs/evidence/test-data/UPD-01_extra_information.update.json)
+                value:
+                  update: {type: supplementary_information, reason: null, initiated_by: agent.test01}
+                  case: {narrative: Synthetic follow-up information for testing only.}
+              correction:
+                summary: UPD-03, a correction with its reason
+                value:
+                  update:
+                    type: correction
+                    reason: Synthetic correction reason for testing only.
+                    initiated_by: agent.test01
+                  case: {narrative: Synthetic corrected information for testing only.}
+      responses:
+        "200":
+          description: "A resend of an accepted update (same key, same body): the original answer."
+          headers: *common-headers
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/IntakeAccepted"}
+              example: *intake-example
+        "202":
+          description: Accepted and queued.
+          headers: *common-headers
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/IntakeAccepted"}
+              example: *intake-example
+        "400": {$ref: "#/components/responses/MalformedRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "406": {$ref: "#/components/responses/NotAcceptable"}
+        "409":
+          description: "`referral_not_linked`: the referral does not have a confirmed Primero case yet."
+          headers: *common-headers
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+              example:
+                error:
+                  code: referral_not_linked
+                  message: The referral does not have a confirmed Primero case yet.
+                  request_id: 3c0d2e8a5f1b4a6c9d7e1f2a3b4c5d6e
+        "411": {$ref: "#/components/responses/LengthRequired"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "415": {$ref: "#/components/responses/UnsupportedMediaType"}
+        "422":
+          description: |
+            `validation_failed`, `consent_withdrawn`, `service_inactive` or `idempotency_key_reused`.
+          headers: *common-headers
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+              examples:
+                re_referral_refused:
+                  value:
+                    error:
+                      code: validation_failed
+                      message: The referral is missing required information.
+                      request_id: 88a4613a98b6443fb65e4d99f6289250
+                      fields: [{path: update.type, code: not_supported}]
+                consent_withdrawn:
+                  value:
+                    error:
+                      code: consent_withdrawn
+                      message: Consent was withdrawn or declined.
+                      request_id: 424e53a5b2bc4926a8ad4b41538bfb06
+                      fields: [{path: consent.status, code: consent_withdrawn}]
+        "429": {$ref: "#/components/responses/Throttled"}
+        "503": {$ref: "#/components/responses/NotReady"}
+
+  /referrals/{referral_ref}/consent:
+    post:
+      tags: [Referrals]
+      operationId: recordConsent
+      summary: Record a consent decision made after the referral
+      description: |
+        A withdrawal or change of consent. Anything still queued for the referral is cancelled
+        (`cancelled_operations`) and later updates are refused. What was already delivered stays in
+        Primero; the gateway does not delete records. The same key and body replays the original answer
+        with `200`; the same key with another body is `422 idempotency_key_reused`. This call always
+        answers `200` (there is no `202`).
+      parameters:
+        - {$ref: "#/components/parameters/ReferralRef"}
+        - {$ref: "#/components/parameters/IdempotencyKey"}
+        - {$ref: "#/components/parameters/RequestIdHeader"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ConsentDecisionRequest"}
+            examples:
+              withdrawn:
+                summary: CON-03, consent withdrawn (docs/evidence/test-data/CON-03_withdraw_after_referral.consent.json)
+                value: {status: withdrawn, lawful_basis: consent, supervisor_authorised_by: null, recorded_by: agent.test01}
+      responses:
+        "200":
+          description: The decision is recorded.
+          headers: *common-headers
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConsentRecorded"}
+              example:
+                referral_ref: LSR-01MAEWKTEXHD5V0YEFJE8SZN12
+                consent:
+                  status: withdrawn
+                  lawful_basis: consent
+                  supervisor_authorised_by: null
+                  recorded_at: "2026-12-22T12:46:25.711415+00:00"
+                  recorded_by: agent.test01
+                business_status: not_confirmed
+                cancelled_operations: 0
+        "400": {$ref: "#/components/responses/MalformedRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "406": {$ref: "#/components/responses/NotAcceptable"}
+        "411": {$ref: "#/components/responses/LengthRequired"}
+        "413": {$ref: "#/components/responses/PayloadTooLarge"}
+        "415": {$ref: "#/components/responses/UnsupportedMediaType"}
+        "422":
+          description: |
+            `validation_failed` (for example vital interests without a named supervisor) or
+            `idempotency_key_reused`.
+          headers: *common-headers
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+              example:
+                error:
+                  code: idempotency_key_reused
+                  message: This idempotency key was already used with a different request.
+                  request_id: 0b1c2d3e4f5a46b7a8c9d0e1f2a3b4c5
+        "429": {$ref: "#/components/responses/Throttled"}
+        "503": {$ref: "#/components/responses/NotReady"}
+
+  /operations:
+    get:
+      tags: [Status]
+      operationId: listOperationChanges
+      summary: Status feed
+      description: |
+        This client's status changes, oldest first, settled events only. Keep `next_cursor` and send it
+        as `changed_since` on the next call. Each item is one change; `event_id` is stable, so an event
+        already applied can be ignored. Status data only, never case content. Counted on the status budget.
+      parameters:
+        - name: changed_since
+          in: query
+          required: false
+          description: The `next_cursor` of the previous page. Omit for the first page. A malformed cursor is `400 malformed_request` (`invalid_cursor`).
+          schema: {type: string}
+        - name: limit
+          in: query
+          required: false
+          description: Page size, a whole number from 1 to 500 (ASCII digits only). Default 100.
+          schema: {type: integer, minimum: 1, maximum: 500, default: 100}
+      responses:
+        "200":
+          description: A page of changes.
+          headers: *common-headers
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/StatusFeed"}
+              example:
+                data:
+                  - operation_id: 44bbca03-21cb-4147-bfb5-2e90eb53bfc1
+                    referral_ref: LSR-01MAEWKTEXHD5V0YEFJE8SZN12
+                    type: create_referral
+                    update_type: null
+                    status: queued
+                    display_status: Queued
+                    business_status: not_confirmed
+                    progress: null
+                    primero_case_display_id: null
+                    attempts: 0
+                    needs_action: null
+                    updated_at: "2026-12-22T12:46:25.255890+00:00"
+                    change: status
+                    event_id: 9f725215-413f-42cb-967b-02b8b93bbeff
+                    occurred_at: "2026-12-22T12:46:25.246857+00:00"
+                    openchs_referral_id: SYN-REF-01-1
+                next_cursor: WzEsIDMwNDk2MDMsIDJd
+                has_more: false
+        "400": {$ref: "#/components/responses/MalformedRequest"}
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "406": {$ref: "#/components/responses/NotAcceptable"}
+        "429": {$ref: "#/components/responses/Throttled"}
+
+  /operations/{operation_id}:
+    get:
+      tags: [Status]
+      operationId: getOperation
+      summary: Status of one operation
+      description: Only this client's operations; another client's operation is `404`. Counted on the status budget.
+      parameters:
+        - name: operation_id
+          in: path
+          required: true
+          description: The `operation_id` returned when the request was accepted.
+          schema: {type: string, format: uuid}
+      responses:
+        "200":
+          description: The operation.
+          headers: *common-headers
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Operation"}
+              examples:
+                queued:
+                  value:
+                    operation_id: 44bbca03-21cb-4147-bfb5-2e90eb53bfc1
+                    referral_ref: LSR-01MAEWKTEXHD5V0YEFJE8SZN12
+                    type: create_referral
+                    update_type: null
+                    status: queued
+                    display_status: Queued
+                    business_status: not_confirmed
+                    progress: null
+                    primero_case_display_id: null
+                    attempts: 0
+                    needs_action: null
+                    updated_at: "2026-12-22T12:46:25.255890+00:00"
+                needs_action:
+                  summary: Primero refused a field (the detail names the Primero field, never its value)
+                  value:
+                    operation_id: 7d734833-ea44-4235-aeb4-dc852aa22d10
+                    referral_ref: LSR-01MAEWKTYDE3Y7NFCQBPC3W1NZ
+                    type: create_referral
+                    update_type: null
+                    status: needs_action
+                    display_status: Needs Action
+                    business_status: not_confirmed
+                    progress: null
+                    primero_case_display_id: null
+                    attempts: 1
+                    needs_action: {code: validation, detail: /name_first}
+                    updated_at: "2026-12-22T12:46:26.100000+00:00"
+        "401": {$ref: "#/components/responses/Unauthenticated"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "406": {$ref: "#/components/responses/NotAcceptable"}
+        "429": {$ref: "#/components/responses/Throttled"}
+
+components:
+  securitySchemes:
+    clientKey:
+      type: http
+      scheme: bearer
+      bearerFormat: "ochs_<prefix>_<secret>"
+      description: |
+        A client key issued to the calling system with `manage.py primero_client_key create <name>` and
+        shown once. It is not a JWT. A malformed, unknown or revoked key is `401 unauthenticated`; a valid
+        key that is inactive, or used from an address outside its allow list, is `403 forbidden`. Failures
+        are audited, and a source that keeps failing gets `429 throttled`.
+
+  headers:
+    XRequestId:
+      description: "The request ID: the caller's `X-Request-ID` when well formed, otherwise generated. Every error carries it as `request_id`."
+      schema: {type: string}
+    RetryAfter:
+      description: Seconds to wait before the next call.
+      schema: {type: integer, minimum: 0}
+    WWWAuthenticate:
+      description: The authentication scheme, `Bearer`.
+      schema: {type: string, const: Bearer}
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: One key per agent confirmation, 8 to 100 characters from `A-Z a-z 0-9 _ -`. Missing or malformed is `400 malformed_request`.
+      schema: {type: string, pattern: "^[A-Za-z0-9_-]{8,100}$", minLength: 8, maxLength: 100}
+      example: sample-key-0001
+    RequestIdHeader:
+      name: X-Request-ID
+      in: header
+      required: false
+      description: Optional trace ID, 8 to 64 characters from `A-Z a-z 0-9 . _ -`. Echoed back and written to the gateway logs.
+      schema: {type: string, pattern: "^[A-Za-z0-9._-]{8,64}$"}
+    ReferralRef:
+      name: referral_ref
+      in: path
+      required: true
+      description: The `referral_ref` returned when the referral was accepted.
+      schema: {type: string}
+      example: LSR-01MAEWKTEXHD5V0YEFJE8SZN12
+
+  requestBodies:
+    CreateReferral:
+      required: true
+      description: The referral envelope and the case. `Content-Length` is required (chunked bodies are refused with `411`).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/CreateReferralRequest"}
+          examples:
+            complete:
+              summary: REF-01, a complete referral (docs/evidence/test-data/REF-01_complete.json)
+              value:
+                referral:
+                  openchs_referral_id: SYN-REF-01-1
+                  service_code: health_medical_service
+                  initiated_by: agent.test01
+                  confirmed_at: "2026-12-01T09:00:00+02:00"
+                  emergency: false
+                  partial: false
+                  reporter_anonymous: false
+                  supervisor_consulted: false
+                  abr_id: ""
+                  consent: {status: given, lawful_basis: consent, obtained_from: child, supervisor_authorised_by: null}
+                case:
+                  id: SYN-REF-01
+                  narrative: Synthetic narrative for testing only. No real child or event is described.
+                  created_on: "1764572400"
+                  cat_id_1: "362263"
+                  reporter_phone: "0000000000"
+                  clients:
+                    - {contact_fullname: Test Child Example, contact_sex_id: "122", contact_age: "12", contact_location_id_2: LS-CC-07}
+            vital_interests:
+              summary: CON-02, consent declined, vital interests with a named supervisor (docs/evidence/test-data/CON-02_declined_vital_interests.json)
+              value:
+                referral:
+                  openchs_referral_id: SYN-CON-02B-1
+                  service_code: health_medical_service
+                  initiated_by: agent.test01
+                  confirmed_at: "2026-12-01T09:00:00+02:00"
+                  emergency: true
+                  partial: false
+                  reporter_anonymous: false
+                  supervisor_consulted: false
+                  abr_id: ""
+                  consent: {status: declined, lawful_basis: vital_interests, obtained_from: child, supervisor_authorised_by: supervisor.test01}
+                case:
+                  id: SYN-CON-02B
+                  narrative: Synthetic narrative for testing only. No real child or event is described.
+                  created_on: "1764572400"
+                  cat_id_1: "362263"
+                  reporter_phone: "0000000000"
+                  clients:
+                    - {contact_fullname: Test Child Example, contact_sex_id: "122", contact_age: "12", contact_location_id_2: LS-CC-07}
+
+  responses:
+    MalformedRequest:
+      description: |
+        `malformed_request`: not valid JSON, wrong types, a missing or malformed `Idempotency-Key`, or a bad
+        `limit` or `changed_since`. `invalid_json`: the body is nested too deeply.
+      headers: {X-Request-ID: {$ref: "#/components/headers/XRequestId"}}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+          example:
+            error:
+              code: malformed_request
+              message: The request is not valid JSON or has the wrong types.
+              request_id: 6a7b8c9d0e1f4a2b8c3d4e5f6a7b8c9d
+              fields: [{path: Idempotency-Key, code: required}]
+    Unauthenticated:
+      description: "`unauthenticated`: missing, malformed, unknown or revoked client key."
+      headers:
+        X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+        WWW-Authenticate: {$ref: "#/components/headers/WWWAuthenticate"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+          example:
+            error: {code: unauthenticated, message: Missing or invalid client key., request_id: 1f2e3d4c5b6a47988796a5b4c3d2e1f0}
+    Forbidden:
+      description: "`forbidden`: the key is valid but inactive, or the call came from an address outside the client's allow list."
+      headers: {X-Request-ID: {$ref: "#/components/headers/XRequestId"}}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+          example:
+            error: {code: forbidden, message: This client is not allowed to call the gateway., request_id: 2a3b4c5d6e7f48a99b0c1d2e3f4a5b6c}
+    NotFound:
+      description: "`not_found`: no such referral or operation for this client (another client's is indistinguishable from a missing one), or no such path."
+      headers: {X-Request-ID: {$ref: "#/components/headers/XRequestId"}}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+          example:
+            error: {code: not_found, message: Not found., request_id: 3b4c5d6e7f8a49b0ac1d2e3f4a5b6c7d}
+    NotAcceptable:
+      description: "`not_acceptable`: the gateway only answers with JSON."
+      headers: {X-Request-ID: {$ref: "#/components/headers/XRequestId"}}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+    LengthRequired:
+      description: "`length_required`: send the body with a `Content-Length` header; chunked bodies are not accepted."
+      headers: {X-Request-ID: {$ref: "#/components/headers/XRequestId"}}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+    PayloadTooLarge:
+      description: "`payload_too_large`: the request body exceeds the limit."
+      headers: {X-Request-ID: {$ref: "#/components/headers/XRequestId"}}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+    UnsupportedMediaType:
+      description: "`unsupported_media_type`: the body must be JSON (`Content-Type: application/json`)."
+      headers: {X-Request-ID: {$ref: "#/components/headers/XRequestId"}}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+    Throttled:
+      description: "`throttled`: too many requests for this client, or too many failed authentications from this source. Wait `Retry-After` seconds."
+      headers:
+        X-Request-ID: {$ref: "#/components/headers/XRequestId"}
+        Retry-After: {$ref: "#/components/headers/RetryAfter"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+          example:
+            error: {code: throttled, message: Too many requests., request_id: 4c5d6e7f8a9b4ac1bd2e3f4a5b6c7d8e}
+    NotReady:
+      description: "`not_ready`: the gateway is not ready (no active mapping or route, or the mapping is invalid). Try again later."
+      headers: {X-Request-ID: {$ref: "#/components/headers/XRequestId"}}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+          example:
+            error: {code: not_ready, message: The gateway is not ready., request_id: 5d6e7f8a9b0c4bd2ce3f4a5b6c7d8e9f}
+
+  schemas:
+    ErrorCode:
+      type: string
+      description: Every code the API can answer with. The messages are fixed strings; a submitted value is never echoed back.
+      enum:
+        - malformed_request
+        - invalid_json
+        - length_required
+        - unauthenticated
+        - forbidden
+        - not_found
+        - unsupported_media_type
+        - not_acceptable
+        - consent_withdrawn
+        - method_not_allowed
+        - throttled
+        - referral_not_linked
+        - operation_in_progress
+        - duplicate_referral
+        - case_already_referred
+        - payload_too_large
+        - validation_failed
+        - idempotency_key_reused
+        - service_inactive
+        - not_ready
+        - server_error
+    FieldIssue:
+      type: object
+      description: "A problem with one field: its path and a code. Never the value."
+      required: [path, code]
+      properties:
+        path:
+          type: string
+          description: "Where, for example `case.clients[0].contact_age`, `referral.abr_id`, `Idempotency-Key`, `limit`."
+        code:
+          type: string
+          description: "For example `required`, `invalid`, `invalid_abr_id`, `unmapped_value`, `config_missing_target`, `mismatch`, `not_supported`, `timezone_required`, `inactive`, `already_submitted`, `already_referred`, `invalid_cursor`, `too_deeply_nested`, `consent_withdrawn`."
+        referral_ref:
+          type: string
+          description: "Only with `case_already_referred`: the existing referral."
+    ErrorEnvelope:
+      type: object
+      description: The common shape of every error.
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code: {$ref: "#/components/schemas/ErrorCode"}
+            message: {type: string}
+            request_id: {type: [string, "null"]}
+            fields:
+              type: array
+              description: Present when there are field-level problems.
+              items: {$ref: "#/components/schemas/FieldIssue"}
+    Consent:
+      type: object
+      required: [status, lawful_basis]
+      properties:
+        status: {type: string, enum: [given, declined, withdrawn, not_obtainable]}
+        lawful_basis: {type: string, enum: [consent, vital_interests]}
+        obtained_from: {type: [string, "null"], enum: [child, caregiver, other, null]}
+        supervisor_authorised_by:
+          type: [string, "null"]
+          maxLength: 150
+          description: Required with `vital_interests` (the supervisor who authorised it).
+    ReferralEnvelope:
+      type: object
+      description: |
+        The `referral` block. `source_record_id` is an alias of `openchs_referral_id` and `route_code` of
+        `service_code`; when both names are sent they must agree. The identifier field (`abr_id` for
+        OPENCHS) follows the caller's envelope profile.
+      required: [initiated_by, confirmed_at, consent]
+      anyOf:
+        - required: [openchs_referral_id]
+        - required: [source_record_id]
+      properties:
+        openchs_referral_id: {type: string, maxLength: 64}
+        source_record_id: {type: string, maxLength: 64}
+        service_code: {type: string, maxLength: 64}
+        route_code: {type: string, maxLength: 64}
+        initiated_by: {type: string, maxLength: 150}
+        confirmed_at:
+          type: string
+          format: date-time
+          description: ISO 8601 and it must state its offset (`Z` or `+02:00`); a naive timestamp is refused (`timezone_required`).
+        emergency: {type: boolean, default: false}
+        partial: {type: boolean, default: false}
+        reporter_anonymous: {type: boolean, description: Required for the OPENCHS profile.}
+        supervisor_consulted: {type: boolean, default: false}
+        abr_id:
+          type: [string, "null"]
+          maxLength: 12
+          description: Blank or null when unknown. When present, 12 digits `^[01]\d{5}[12]\d{5}$` (kept as text, a leading zero is kept).
+        consent: {$ref: "#/components/schemas/Consent"}
+      additionalProperties: true
+    CreateReferralRequest:
+      type: object
+      required: [referral, case]
+      properties:
+        referral: {$ref: "#/components/schemas/ReferralEnvelope"}
+        case:
+          type: object
+          description: |
+            The case as OPENCHS holds it. The gateway checks only its shape here (`id`, `narrative` and
+            `clients[0]` for the OPENCHS profile); the field rules come from the mapping. Unmapped
+            values are refused, never guessed. `source_case_id` is an alias of `id`.
+          required: [id]
+          properties:
+            id: {type: [string, integer]}
+            narrative: {type: string}
+            clients: {type: array, minItems: 1, items: {type: object, additionalProperties: true}}
+          additionalProperties: true
+    ValidationResult:
+      type: object
+      required: [valid, mapping_version, sending_blocked, issues]
+      properties:
+        valid: {type: boolean}
+        mapping_version: {type: [string, "null"]}
+        sending_blocked: {type: boolean}
+        issues:
+          type: array
+          items: {$ref: "#/components/schemas/FieldIssue"}
+    Progress:
+      type: [object, "null"]
+      description: |
+        The referral and case status read back from the destination; `null` while that feature is off.
+        A Primero destination gives `referral_status` and `case_status`; a REST destination gives `business_status`.
+      properties:
+        referral_status: {type: [string, "null"]}
+        case_status: {type: [string, "null"]}
+        business_status: {type: string}
+        changed_at: {type: [string, "null"], format: date-time}
+        checked_at: {type: [string, "null"], format: date-time}
+    BusinessStatus:
+      type: string
+      description: Delivered never means accepted; `not_confirmed` until the destination says more.
+      enum: [not_confirmed, awaiting_acceptance, accepted, rejected, completed, revoked]
+    IntakeAccepted:
+      type: object
+      required: [operation_id, referral_ref, status, business_status, progress, status_url]
+      properties:
+        operation_id: {type: string, format: uuid}
+        referral_ref: {type: string}
+        status: {$ref: "#/components/schemas/OperationStatus"}
+        business_status: {$ref: "#/components/schemas/BusinessStatus"}
+        progress: {$ref: "#/components/schemas/Progress"}
+        status_url: {type: string, description: Path to poll, relative to the host.}
+    OperationStatus:
+      type: string
+      description: |
+        `queued` waiting; `retry_wait` a temporary failure, retried automatically; `sending` being sent;
+        `unresolved` Primero may have saved the case but the reply was lost (checked before sending again);
+        `delivered` reached Primero; `needs_action` a person must act; `failed` retries used up;
+        `cancelled` withdrawn.
+      enum: [queued, sending, retry_wait, delivered, needs_action, unresolved, failed, cancelled]
+    DisplayStatus:
+      type: string
+      description: What to show the agent. `retry_wait` shows as Queued and `unresolved` as Needs Action.
+      enum: [Queued, Sending, Delivered, Failed, Needs Action, Cancelled]
+    NeedsActionCode:
+      type: string
+      enum:
+        - unmapped_value
+        - config_missing_target
+        - referral_refused
+        - uuid_conflict
+        - forbidden
+        - not_found
+        - validation
+        - reconcile_ambiguous
+        - poison_operation
+        - payload_unreadable
+        - consent_withdrawn
+        - mapping_drift
+        - fields_not_saved
+    Operation:
+      type: object
+      required:
+        - operation_id
+        - referral_ref
+        - type
+        - update_type
+        - status
+        - display_status
+        - business_status
+        - progress
+        - primero_case_display_id
+        - attempts
+        - needs_action
+        - updated_at
+      properties:
+        operation_id: {type: string, format: uuid}
+        referral_ref: {type: string}
+        type: {type: string, enum: [create_referral, send_update]}
+        update_type:
+          type: [string, "null"]
+          enum: [supplementary_information, complete_partial, correction, re_referral, null]
+        status: {$ref: "#/components/schemas/OperationStatus"}
+        display_status: {$ref: "#/components/schemas/DisplayStatus"}
+        business_status: {$ref: "#/components/schemas/BusinessStatus"}
+        progress: {$ref: "#/components/schemas/Progress"}
+        primero_case_display_id:
+          type: [string, "null"]
+          description: The number a caseworker sees in CPIMS+, once known.
+        attempts: {type: integer, minimum: 0}
+        needs_action:
+          description: Present only on `needs_action` or `unresolved`. `detail` names the field, never its value.
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [code, detail]
+              properties:
+                code: {$ref: "#/components/schemas/NeedsActionCode"}
+                detail: {type: string}
+        updated_at: {type: string, format: date-time}
+    Referral:
+      type: object
+      required:
+        - referral_ref
+        - openchs_referral_id
+        - service_code
+        - linkage_state
+        - business_status
+        - progress
+        - consent
+        - emergency
+        - partial
+        - primero_case_display_id
+        - latest_operations
+      properties:
+        referral_ref: {type: string}
+        openchs_referral_id: {type: string}
+        service_code: {type: string}
+        linkage_state:
+          type: string
+          description: How far the destination record is known to exist.
+          enum: [pending, case_created, referred, unresolved]
+        business_status: {$ref: "#/components/schemas/BusinessStatus"}
+        progress: {$ref: "#/components/schemas/Progress"}
+        consent:
+          type: object
+          properties:
+            status: {type: [string, "null"]}
+            lawful_basis: {type: [string, "null"]}
+        emergency: {type: boolean}
+        partial: {type: boolean}
+        primero_case_display_id: {type: [string, "null"]}
+        latest_operations:
+          type: object
+          description: The latest operation of each type; `null` where there is none.
+          required: [create_referral, send_update]
+          properties:
+            create_referral:
+              oneOf:
+                - type: "null"
+                - $ref: "#/components/schemas/Operation"
+            send_update:
+              oneOf:
+                - type: "null"
+                - $ref: "#/components/schemas/Operation"
+    SendUpdateRequest:
+      type: object
+      required: [update, case]
+      properties:
+        update:
+          type: object
+          required: [type, initiated_by]
+          properties:
+            type: {type: string, enum: [supplementary_information, complete_partial, correction, re_referral]}
+            reason: {type: [string, "null"], maxLength: 500, description: Required for a `correction`.}
+            initiated_by: {type: string, maxLength: 150}
+            service_code: {type: [string, "null"], maxLength: 64}
+            route_code: {type: string, maxLength: 64}
+        consent: {$ref: "#/components/schemas/Consent"}
+        case:
+          type: object
+          description: The fields to add or correct. `source_case_id` is an alias of `id`.
+          additionalProperties: true
+    ConsentDecisionRequest:
+      type: object
+      required: [status, lawful_basis, recorded_by]
+      properties:
+        status: {type: string, enum: [given, declined, withdrawn]}
+        lawful_basis: {type: string, enum: [consent, vital_interests]}
+        supervisor_authorised_by: {type: [string, "null"], maxLength: 150}
+        recorded_by: {type: string, maxLength: 150}
+    ConsentRecorded:
+      type: object
+      required: [referral_ref, consent, business_status, cancelled_operations]
+      properties:
+        referral_ref: {type: string}
+        consent:
+          type: object
+          required: [status, lawful_basis, supervisor_authorised_by, recorded_at, recorded_by]
+          properties:
+            status: {type: string}
+            lawful_basis: {type: string}
+            supervisor_authorised_by: {type: [string, "null"]}
+            recorded_at: {type: string, format: date-time}
+            recorded_by: {type: string}
+        business_status: {$ref: "#/components/schemas/BusinessStatus"}
+        cancelled_operations: {type: integer, minimum: 0, description: Queued operations cancelled by this decision.}
+    StatusFeedEvent:
+      description: The operation body plus what changed. The latest event of an operation matches `GET /operations/{id}`.
+      allOf:
+        - $ref: "#/components/schemas/Operation"
+        - type: object
+          required: [change, event_id, occurred_at, openchs_referral_id]
+          properties:
+            change: {type: string, enum: [status, progress], description: "`status` the operation's status; `progress` the referral's status in Primero."}
+            event_id: {type: string, format: uuid}
+            occurred_at: {type: string, format: date-time}
+            openchs_referral_id: {type: string}
+            destination: {description: Only for a client with routing enabled., type: [string, integer]}
+    StatusFeed:
+      type: object
+      required: [data, next_cursor, has_more]
+      properties:
+        data: {type: array, items: {$ref: "#/components/schemas/StatusFeedEvent"}}
+        next_cursor: {type: [string, "null"], description: Send as `changed_since` next time.}
+        has_more: {type: boolean}
+    Service:
+      type: object
+      required: [code, name, label, active]
+      properties:
+        code: {type: string}
+        name: {type: string}
+        label: {type: string}
+        active: {type: boolean}
+        destination: {description: Routing clients only., type: [string, integer]}
+        mapping_version: {description: Routing clients only., type: [string, "null"]}
+    ServiceList:
+      type: object
+      required: [mapping_version, version, services]
+      properties:
+        mapping_version: {type: [string, "null"]}
+        version: {type: [string, "null"]}
+        services: {type: array, items: {$ref: "#/components/schemas/Service"}}
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: {type: string, enum: [ok, not_ready]}
+        checks:
+          type: object
+          description: States only (ok, stale, unavailable, invalid, blocked), never data or configuration values.
+          additionalProperties: true

@@ -1,0 +1,348 @@
+# D2/D3 test scenarios: the catalogue behind docs/evidence/D3_TEST_REPORT.md.
+#
+# One entry per scenario requested for the D2/D3 evidence pack. For each scenario:
+#   inputs:     synthetic request files in docs/evidence/test-data/ (what OPENCHS sends)
+#   covers:     backlog issues and inception-report requirement IDs it gives evidence for
+#   test:       the end-to-end scenario test (mock Primero, evidence level 2). Its docstring holds the
+#               steps and the expected result printed in the report, so they are written once.
+#   supporting: existing unit and integration tests that prove the same behaviour in more depth
+#               (edge cases, concurrency, failure injection). They run with the report too.
+#
+# Lesotho (level 3) results are recorded separately in lesotho-results.yaml, because they are run by a
+# person on the Lesotho test system with scripts/replay_scenario.py, not by the test suite.
+#
+# Regenerate the report:  python scripts/evidence_report.py   (see docs/evidence/README.md)
+
+groups:
+  REF: Referrals
+  CON: Consent
+  ABR: ABR ID
+  MAP: Mapping
+  UPD: Updates
+  FAIL: Failures and recovery
+  DUP: Duplicates
+  SEC: Security
+
+scenarios:
+  # -- Referrals ----------------------------------------------------------------------------------
+  - id: REF-01
+    title: Complete referral
+    inputs: [REF-01_complete.json]
+    covers: ["#38", "#39", AC-11, B-01]
+    test: primero/tests/test_d3_scenarios.py::test_ref_01_complete_referral_creates_one_case_and_stores_its_uuid
+    supporting:
+      - primero/tests/test_delivery.py::test_referral_is_delivered_end_to_end
+      - primero/tests/test_referral_api.py::test_create_referral_is_accepted_and_queued
+      - primero/tests/test_referral_api.py::test_payload_is_encrypted_at_rest
+
+  - id: REF-02
+    title: Missing information
+    inputs: [REF-02_missing_narrative.json, REF-02_missing_information.json]
+    covers: ["#31", "#38", F-02, F-04]
+    test: primero/tests/test_d3_scenarios.py::test_ref_02_missing_information_is_refused_with_every_issue_and_nothing_stored
+    supporting:
+      - primero/tests/test_intake_safety.py::test_a_blank_child_name_is_a_required_issue_never_a_crash_or_a_made_up_name
+      - primero/tests/test_consent.py::test_validation_error_creates_nothing_so_a_corrected_resend_works
+
+  - id: REF-03
+    title: Emergency referral
+    inputs: [REF-03_emergency.json]
+    covers: ["#31", F-05]
+    test: primero/tests/test_d3_scenarios.py::test_ref_03_emergency_referral_with_minimum_data_is_delivered
+    supporting:
+      - primero/tests/test_consent.py::test_create_records_decision_and_audit
+
+  - id: REF-04
+    title: Partial referral
+    inputs: [REF-04_partial.json]
+    covers: ["#31", WF-005]
+    test: primero/tests/test_d3_scenarios.py::test_ref_04_partial_referral_is_delivered_and_the_gaps_recorded
+    supporting:
+      - primero/tests/test_consent.py::test_partial_referral_uses_relaxed_profile_and_records_missing
+
+  - id: REF-05
+    title: Anonymous reporter
+    inputs: [REF-05_anonymous_reporter.json]
+    covers: ["#31", "#38", F-03]
+    test: primero/tests/test_d3_scenarios.py::test_ref_05_anonymous_reporter_details_never_leave_the_gateway
+    supporting:
+      - primero/tests/test_mapping.py::test_anonymous_reporter_details_are_never_sent
+      - primero/tests/test_governance.py::test_reporter_rule_without_anonymity_guard_is_refused
+
+  # -- Consent ------------------------------------------------------------------------------------
+  - id: CON-01
+    title: Consent given
+    inputs: [CON-01_given.json]
+    covers: ["#31", "#38", S-06]
+    test: primero/tests/test_d3_scenarios.py::test_con_01_consent_given_is_sent_and_recorded
+    supporting:
+      - primero/tests/test_consent.py::test_create_records_decision_and_audit
+      - primero/tests/test_consent.py::test_consent_overridden_false_when_consent_given
+
+  - id: CON-02
+    title: Consent declined
+    inputs: [CON-02_declined.json, CON-02_declined_vital_interests.json]
+    covers: ["#31", S-06]
+    test: primero/tests/test_d3_scenarios.py::test_con_02_declined_consent_needs_a_supervisor_authorised_basis
+    supporting:
+      - primero/tests/test_consent.py::test_vital_interests_records_authoriser_and_override
+      - primero/tests/test_consent.py::test_inconsistent_consent_is_422
+
+  - id: CON-03
+    title: Consent withdrawn
+    inputs: [CON-03_withdrawn.json, CON-01_given.json, CON-03_withdraw_after_referral.consent.json,
+             UPD-01_extra_information.update.json]
+    covers: ["#31", "#34"]
+    test: primero/tests/test_d3_scenarios.py::test_con_03_withdrawn_consent_blocks_referral_and_stops_updates_without_deleting
+    supporting:
+      - primero/tests/test_consent.py::test_withdrawal_refuses_updates_and_audits
+      - primero/tests/test_consent.py::test_withdrawal_cancels_queued_updates_but_not_sent_ones
+      - primero/tests/test_consent_delivery.py::test_worker_cancels_create_when_consent_withdrawn_before_sending
+
+  - id: CON-04
+    title: Consent not obtainable
+    inputs: [CON-04_not_obtainable.json, CON-04_not_obtainable_vital_interests.json]
+    covers: ["#31", S-06]
+    test: primero/tests/test_d3_scenarios.py::test_con_04_not_obtainable_consent_needs_a_supervisor_authorised_basis
+    supporting:
+      - primero/tests/test_consent.py::test_consent_obtained_from_is_optional
+
+  # -- ABR ID -------------------------------------------------------------------------------------
+  - id: ABR-01
+    title: ABR ID blank
+    inputs: [ABR-01_blank.json]
+    covers: ["#32", "#38"]
+    test: primero/tests/test_d3_scenarios.py::test_abr_01_blank_abr_id_is_accepted_and_nothing_is_sent
+
+  - id: ABR-02
+    title: ABR ID valid
+    inputs: [ABR-02_valid.json]
+    covers: ["#32", "#38"]
+    test: primero/tests/test_d3_scenarios.py::test_abr_02_valid_abr_id_is_sent_unchanged
+
+  - id: ABR-03
+    title: ABR ID invalid
+    inputs: [ABR-03_invalid.json]
+    covers: ["#32"]
+    test: primero/tests/test_d3_scenarios.py::test_abr_03_invalid_abr_id_is_refused
+
+  - id: ABR-04
+    title: ABR ID starting with 0 (zero kept in CPIMS+)
+    inputs: [ABR-04_leading_zero.json]
+    covers: ["#32", "#38"]
+    test: primero/tests/test_d3_scenarios.py::test_abr_04_leading_zero_is_kept_in_cpims
+
+  # -- Mapping ------------------------------------------------------------------------------------
+  - id: MAP-01
+    title: Every case category, including unmapped
+    inputs: [REF-01_complete.json]
+    covers: ["#38", "#69"]
+    test: primero/tests/test_d3_scenarios.py::test_map_01_every_case_category_maps_or_is_held
+    supporting:
+      - primero/tests/test_mapping.py::test_fallback_applies_to_single_lookups
+      - primero/tests/test_mapping.py::test_other_specify_is_filled_only_when_the_concern_is_other
+
+  - id: MAP-02
+    title: Every location, including unmapped
+    inputs: [REF-01_complete.json]
+    covers: ["#38", "#69"]
+    test: primero/tests/test_d3_scenarios.py::test_map_02_every_location_maps_or_is_held
+
+  - id: MAP-03
+    title: Every sex value, including unmapped
+    inputs: [REF-01_complete.json]
+    covers: ["#38"]
+    test: primero/tests/test_d3_scenarios.py::test_map_03_every_sex_value_maps_or_is_held
+
+  - id: MAP-04
+    title: Every service, including inactive and unknown
+    inputs: [REF-01_complete.json]
+    covers: ["#30", "#38", "#70"]
+    test: primero/tests/test_d3_scenarios.py::test_map_04_every_service_is_routed_or_refused
+
+  - id: MAP-05
+    title: Unmapped values are never sent
+    inputs: [REF-01_complete.json]
+    covers: ["#38", R-003]
+    test: primero/tests/test_d3_scenarios.py::test_map_05_unmapped_value_is_never_sent
+    supporting:
+      - primero/tests/test_consent.py::test_never_send_content_can_not_be_sent
+
+  - id: MAP-06
+    title: Supporting-material indicator is never sent
+    inputs: [REF-01_complete.json]
+    covers: ["#38", SCOPE-003]
+    test: primero/tests/test_d3_scenarios.py::test_map_06_the_supporting_material_indicator_is_never_sent
+
+  # -- Updates ------------------------------------------------------------------------------------
+  - id: UPD-01
+    title: Extra information
+    inputs: [REF-01_complete.json, UPD-01_extra_information.update.json]
+    covers: ["#34", "#40", AC-12]
+    test: primero/tests/test_d3_scenarios.py::test_upd_01_extra_information_is_added_to_the_same_case
+    supporting:
+      - primero/tests/test_update_delivery.py::test_update_is_delivered_and_note_is_appended
+      - primero/tests/test_update_delivery.py::test_update_waits_for_an_undelivered_create
+
+  - id: UPD-02
+    title: Completing a partial referral
+    inputs: [REF-04_partial.json, UPD-02_complete_partial.update.json]
+    covers: ["#34", "#40"]
+    test: primero/tests/test_d3_scenarios.py::test_upd_02_completing_a_partial_referral_fills_the_same_case
+    supporting:
+      - primero/tests/test_delivery_safety.py::test_complete_partial_keeps_what_a_ministry_user_entered
+      - primero/tests/test_delivery_safety.py::test_complete_partial_fills_empty_targets_and_notes
+
+  - id: UPD-03
+    title: Correction
+    inputs: [REF-01_complete.json, UPD-03_correction_without_reason.update.json, UPD-03_correction.update.json]
+    covers: ["#34", "#40", F-19]
+    test: primero/tests/test_d3_scenarios.py::test_upd_03_correction_needs_a_reason_and_keeps_the_history
+    supporting:
+      - primero/tests/test_delivery_safety.py::test_correction_may_overwrite_with_its_reason
+
+  - id: UPD-04
+    title: Re-referral
+    inputs: [REF-01_complete.json, UPD-04_re_referral.update.json]
+    covers: ["#34", "#40"]
+    known_gap: Re-referral is not built; the gateway refuses it until its rules are agreed (KNOWN_GAPS.md).
+    test: primero/tests/test_d3_scenarios.py::test_upd_04_re_referral_is_refused_until_it_is_built
+
+  # -- Failures -----------------------------------------------------------------------------------
+  - id: FAIL-01
+    title: Primero down
+    inputs: [REF-01_complete.json]
+    covers: ["#41", RC-03, AC-04]
+    test: primero/tests/test_d3_scenarios.py::test_fail_01_primero_down_queues_the_referral_and_delivers_it_after_recovery
+    supporting:
+      - primero/tests/test_outage_recovery.py::test_retry_wait_operations_get_their_full_budget
+      - primero/tests/test_outage_recovery.py::test_transient_failures_of_the_streak_are_requeued_and_audited
+      - primero/tests/test_delivery.py::test_transient_failure_retries_on_schedule
+
+  - id: FAIL-02
+    title: Gateway restart
+    inputs: [REF-01_complete.json]
+    covers: ["#41"]
+    test: primero/tests/test_d3_scenarios.py::test_fail_02_queued_referral_survives_a_gateway_restart
+    supporting:
+      - primero/tests/test_worker_loop.py::test_run_installs_signal_handlers_and_exits_when_stopped
+      - primero/tests/test_delivery_safety.py::test_repeated_crashes_park_the_operation
+
+  - id: FAIL-03
+    title: Timeout
+    inputs: [REF-01_complete.json]
+    covers: ["#41", "#42", RC-01]
+    test: primero/tests/test_d3_scenarios.py::test_fail_03_timeout_before_commit_is_checked_then_sent_once
+    supporting:
+      - primero/tests/test_delivery.py::test_timeout_before_commit_is_resent_after_check
+      - primero/tests/test_client.py::test_timeout_before_commit_is_uncertain_and_case_absent
+
+  - id: FAIL-04
+    title: Lost reply
+    inputs: [REF-01_complete.json]
+    covers: ["#42", RC-01, AC-13]
+    test: primero/tests/test_d3_scenarios.py::test_fail_04_lost_reply_is_reconciled_without_a_second_case
+    supporting:
+      - primero/tests/test_delivery.py::test_lost_response_is_reconciled_without_a_second_case
+      - primero/tests/test_delivery_safety.py::test_lost_create_response_does_not_double_case_or_referral
+      - primero/tests/test_delivery_safety.py::test_refer_response_lost_is_reconciled_not_resent
+
+  - id: FAIL-05
+    title: Rejected data
+    inputs: [REF-01_complete.json]
+    covers: ["#41", RC-06]
+    test: primero/tests/test_d3_scenarios.py::test_fail_05_rejected_data_needs_action_and_is_not_retried
+    supporting:
+      - primero/tests/test_update_delivery.py::test_refused_update_needs_action
+
+  - id: FAIL-06
+    title: Retries used up
+    inputs: [REF-01_complete.json]
+    covers: ["#41", "#44", RC-04]
+    test: primero/tests/test_d3_scenarios.py::test_fail_06_retries_used_up_fails_alerts_and_allows_a_safe_manual_retry
+    supporting:
+      - primero/tests/test_delivery.py::test_retry_budget_exhausted_marks_failed
+      - primero/tests/test_operator_actions.py::test_retried_operation_is_delivered_by_the_worker
+      - primero/tests/test_operator_actions.py::test_reason_code_is_required_and_fixed
+      - primero/tests/test_bulk_ops.py::test_retry_needs_action_after_uncertain_attempt_reconciles_first
+
+  # -- Duplicates ---------------------------------------------------------------------------------
+  - id: DUP-01
+    title: The same request sent twice
+    inputs: [REF-01_complete.json]
+    covers: ["#42", AC-03]
+    test: primero/tests/test_d3_scenarios.py::test_dup_01_the_same_request_sent_twice_makes_one_case
+    supporting:
+      - primero/tests/test_referral_api.py::test_replay_returns_same_body_without_new_work
+      - primero/tests/test_concurrency.py::test_concurrent_submissions_with_the_same_idempotency_key_make_one_operation
+      - primero/tests/test_concurrency.py::test_duplicate_submissions_deliver_one_case_and_one_referral
+
+  - id: DUP-02
+    title: Two workers picking up the same item
+    inputs: [REF-01_complete.json]
+    covers: ["#42", AC-03]
+    test: primero/tests/test_d3_scenarios.py::test_dup_02_two_workers_picking_up_the_same_item_send_it_once
+    supporting:
+      - primero/tests/test_concurrency.py::test_two_workers_racing_for_one_operation_only_one_claims_it
+      - primero/tests/test_concurrency.py::test_four_workers_run_creates_and_updates_without_duplicates
+      - primero/tests/test_delivery_safety.py::test_two_workers_with_lease_expiry_never_double_refer
+
+  # -- Security -----------------------------------------------------------------------------------
+  - id: SEC-01
+    title: Login renewal
+    inputs: [REF-01_complete.json]
+    covers: ["#37", S-01, RC-08]
+    test: primero/tests/test_d3_scenarios.py::test_sec_01_expired_login_is_renewed_once_while_sending
+    supporting:
+      - primero/tests/test_client.py::test_session_mode_relogs_in_once_when_the_session_expires
+      - primero/tests/test_client.py::test_idp_mode_fetches_a_bearer_token_and_refetches_once_on_401
+      - primero/tests/test_client.py::test_unauthorized_always_raises_auth_error
+
+  - id: SEC-02
+    title: Limited account permissions
+    inputs: [REF-01_complete.json]
+    covers: ["#37", S-02, AC-15]
+    test: primero/tests/test_d3_scenarios.py::test_sec_02_limited_account_refusal_needs_action_and_is_not_retried
+    supporting:
+      - primero/tests/test_mock_primero.py::test_case_outside_the_role_scope_is_403_and_a_missing_case_is_404
+      - primero/tests/test_client.py::test_unwritable_field_is_silently_dropped
+
+  - id: SEC-03
+    title: Invalid certificate and old TLS
+    inputs: []
+    inputs_note: none (a local TLS server)
+    covers: ["#37", S-05]
+    test: primero/tests/test_d3_scenarios.py::test_sec_03_untrusted_certificate_and_old_tls_are_refused
+    supporting:
+      - primero/tests/test_configured_auth.py::test_rest_and_primero_deliver_client_certificate_over_verified_tls
+
+  - id: SEC-04
+    title: Unauthorised access
+    inputs: [REF-01_complete.json]
+    covers: ["#44", AC-15]
+    test: primero/tests/test_d3_scenarios.py::test_sec_04_unauthorised_callers_get_nothing
+    supporting:
+      - primero/tests/test_api_security.py::test_missing_or_wrong_key_is_unauthenticated
+      - primero/tests/test_api_security.py::test_revoked_and_rotated_keys_stop_working
+      - primero/tests/test_admin.py::test_staff_outside_operator_group_is_refused
+
+  - id: SEC-05
+    title: Logs with no child details
+    inputs: [ABR-02_valid.json, UPD-01_extra_information.update.json]
+    covers: ["#43", S-03, AC-06]
+    test: primero/tests/test_d3_scenarios.py::test_sec_05_logs_and_audit_hold_no_child_details
+    supporting:
+      - primero/tests/test_audit.py::test_redaction_removes_secrets_and_content
+      - primero/tests/test_observability_logging.py::test_secrets_in_messages_and_extras_are_masked
+      - primero/tests/test_alerts.py::test_no_case_content_in_messages
+
+  - id: SEC-06
+    title: Only the approved synthetic dataset
+    inputs: []
+    inputs_note: every file in test-data/ and ../examples/ ([rules](SYNTHETIC_DATASET.md))
+    covers: ["#46", S-08, DSR-11]
+    test: primero/tests/test_d3_scenarios.py::test_sec_06_only_the_approved_synthetic_dataset_is_in_the_evidence_data
+    supporting:
+      - primero/tests/test_synthetic_dataset.py::test_every_file_follows_the_dataset_rules
+      - primero/tests/test_synthetic_dataset.py::test_a_real_looking_value_breaks_its_rule
+      - primero/tests/test_synthetic_dataset.py::test_a_field_that_is_not_on_the_approved_list_is_refused

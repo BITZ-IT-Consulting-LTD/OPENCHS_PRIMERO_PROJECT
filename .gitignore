@@ -55,7 +55,7 @@ Contract/
 03_meetings/session_3/Final Inception Meeting.docx
 
 # Upstream Primero source clone (separate git repo, ~300 MB)
-primero/
+/primero/
 
 # Obsidian local workspace state
 .obsidian/workspace*.json

@@ -1,0 +1,20 @@
+# Runtime dependencies, pinned. Kept free of known advisories by `pip-audit -r requirements/base.txt` (CI) and Dependabot.
+asgiref==3.9.1
+certifi==2026.11.20
+charset-normalizer==3.4.2
+Django==5.2.20
+djangorestframework==3.18.3
+gunicorn==23.0.0
+idna==3.20
+psycopg2-binary==2.9.10
+python-dotenv==1.2.2
+requests==2.34.2
+sqlparse==0.6.1
+urllib3==2.8.0
+# Primero module
+PyYAML==6.0.2
+jsonschema==4.23.0
+cryptography==50.0.2
+redis==5.2.1
+# Time zone database for zoneinfo (Africa/Maseru in the mapping); slim images and CI may lack the system one.
+tzdata==2026.6

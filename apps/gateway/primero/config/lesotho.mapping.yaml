@@ -1,0 +1,143 @@
+# Business mapping for Lesotho Primero CPIMS+ (System Design Document, sections 8.3, 8.4 and 12.3).
+#
+# No secrets in this file. Field IDs below were observed on the Lesotho demo instance and
+# must be confirmed on the integration account (#36, #38). Code-table rows stay
+# `approved: false` until the Ministry approval is recorded under `approval`; unapproved
+# rows are treated as unmapped, so nothing is sent on a guess. Services stay inactive
+# until their recipient user is agreed.
+#
+# This file changes nothing on a running gateway until it is activated:
+#   python manage.py primero_mapping check
+#   python manage.py primero_mapping activate --by <you> --approved-by <second person>
+# Production activation needs the complete `approval` block, `approved_by` and `approved_on`
+# on every approved lookup row, and two different people (System Design Document, section 8.3).
+#
+# Ownership of each section (change control):
+#   Ministry (approval needed): approval, profiles, case_rules, lookups, services, referral,
+#                               consent, update_types, reporter_targets, flags
+#   Gateway security (never relaxed here): protected_targets, never_send
+#   Operations (tuning, no Ministry sign-off, still activated like any change): retry
+# Open Ministry decision: whether a recorded age is exact or estimated. No `estimated`
+# value is sent, because the gateway does not invent one.
+version: "lesotho-0.2.0"
+approval: {ministry_reference: null, approved_on: null, approved_by: null}
+module_id: primeromodule-cp
+reference_target: other_org_reference_no
+# OPENCHS stores 0 in unset ID, age and date-of-birth fields: treated as not recorded.
+unset_values: ["0"]
+
+profiles:
+  # Lesotho forms require name_first, name_last, sex and age (section 8.4.4).
+  standard:  {required: [name_first, name_last, sex, age, protection_concerns]}
+  emergency: {required: [name_first, sex]}
+  # Held for a later update with complete_partial: only the minimum to identify the child.
+  # The Ministry must confirm this minimum.
+  partial:   {required: [name_first, sex]}
+
+# Targets that carry the reporter's own details. Every rule writing one must carry
+# `when: not referral.reporter_anonymous` (the loader refuses the file otherwise).
+reporter_targets: [reporter_phone, reporter_name]
+
+case_rules:
+  - {target: name_first,  source: "case.clients[0].contact_fullname", transform: split_name.first}
+  - {target: name_middle, source: "case.clients[0].contact_fullname", transform: split_name.middle}
+  - {target: name_last,   source: "case.clients[0].contact_fullname", transform: split_name.last}
+  - {target: sex,         source: "case.clients[0].contact_sex_id",   transform: "lookup:sex"}
+  - {target: age,         source: "case.clients[0].contact_age",      transform: age_from_value}
+  - {target: date_of_birth, source: "case.clients[0].contact_dob",    transform: "epoch_or_iso_to_date:Africa/Maseru"}
+  # The most specific helpline location level with a row wins, so a place Primero lacks takes its district.
+  - {target: location_current,
+     source: "case.clients[0].contact_location_id_4|case.clients[0].contact_location_id_3|case.clients[0].contact_location_id_2|case.clients[0].contact_location_id_1",
+     transform: "lookup:location"}
+  # OPENCHS sends the category path cat_id_0 (case type) to cat_id_4. The most specific level
+  # with an approved row is mapped, so a sub-category takes its parent's row; anything else
+  # takes the table's "*" fallback row if one is approved, or is held (section 8.4.1).
+  - {target: protection_concerns, source: "case.cat_id_4|case.cat_id_3|case.cat_id_2|case.cat_id_1",
+     transform: "multi_lookup:protection_concern"}
+  - {target: other_org_reference_no, source: case.id, transform: trim}
+  # The narrative goes in as a case note (the notes form, found on the Lesotho instance).
+  # The integration role needs write access to the notes form, or Primero drops it silently.
+  - {target: notes_section, source: case.narrative, transform: "note_entry:Helpline report"}
+  # The child's own telephone number (approved minimum set: contact). Lesotho basic_identity field.
+  - {target: telephone_current, source: "case.clients[0].contact_phone", transform: trim}
+  # Target still to be agreed with the Ministry (section 8.4.4, #25). While empty, a referral
+  # carrying an ABR ID is rejected with `config_missing_target`. Tested on the demo instance:
+  # other_id_no (digits kept as text, leading zero preserved) with other_id_type set to
+  # "Birth registration number (ABR)", so it is never read as a national ID.
+  - {target: null, source: referral.abr_id, transform: digits_only}
+
+lookups:
+  # Each table is either an inline dict or a path to a CSV worksheet (relative to this file).
+  # A row with code `*` is the table's fallback: it takes every code with no approved row
+  # (for example "*" -> other). Optional; whether to have one is a Ministry decision.
+  # CSV columns: openchs_code, openchs_label (for humans), primero_id, expected_label, approved,
+  # then optional provenance: approved_by, approved_on (YYYY-MM-DD), ministry_ref, note.
+  # A row with a blank primero_id is a known code that is still unmapped: a referral
+  # carrying it is held. Edit the CSV, check it with `python manage.py primero_mapping check`,
+  # then activate it (the gateway keeps running the active snapshot until then). Nothing is
+  # approved until the Ministry signs off (`approved` stays no).
+  #
+  # OPENCHS "Gender" codes (root 120) -> Primero lookup-gender (male, female, other).
+  # Unmapped, so a referral carrying them is held: 361947 "Hermaphrodites" (decision
+  # needed: Primero "other"?) and 361948 "Unknown" (treat as not recorded?).
+  sex: lesotho/sex.csv
+  # Lesotho relabelled the stock protection-concern IDs (for example `neglect` is shown
+  # as "Mental Health Issues"). Rows map OPENCHS category IDs to Primero IDs and record
+  # the label the Ministry sees; the drift check refuses to send if it changes. The sheet
+  # lists the OPENCHS test-system categories (362xxx) and the helpline Lesotho list (root 363100,
+  # 363xxx) with the rows tested on the demo instance, and a "*" fallback row for review (#69).
+  protection_concern: lesotho/protection_concern.csv
+  # OPENCHS "Locations (Lesotho)" (root 363189) -> Primero location codes (country LS, districts
+  # LSA..LSK, community councils such as LSB01), matched by name on the demo instance (#69).
+  location: lesotho/location.csv
+
+# Lesotho's "Refer Case > Service" list (lookup-service-type, read on the demo instance on
+# 2026-12-21). OPENCHS sends Primero's own service ID as service_code and reads the list from
+# GET /services (#70). Each service stays inactive until the Ministry names its recipient user.
+services:
+  alternative_care:                            {label: "Alternative care", service_type: alternative_care, transitioned_to: null, active: false}
+  security_e_g_safe_shelter:                   {label: "Security (e.g. safe shelter)", service_type: security_e_g_safe_shelter, transitioned_to: null, active: false}
+  education_formal:                            {label: "Education (formal)", service_type: education_formal, transitioned_to: null, active: false}
+  non_formal_education:                        {label: "Non-formal education", service_type: non_formal_education, transitioned_to: null, active: false}
+  family_tracing_and_reunification:            {label: "Family tracing and reunification", service_type: family_tracing_and_reunification, transitioned_to: null, active: false}
+  basic_psychosocial_support:                  {label: "Basic psychosocial care", service_type: basic_psychosocial_support, transitioned_to: null, active: false}
+  focuses_non_specialized_mhpss_care:          {label: "Focused non-specialized MHPSS", service_type: focuses_non_specialized_mhpss_care, transitioned_to: null, active: false}
+  specialized_mhpss_services:                  {label: "Specialized MHPSS care", service_type: specialized_mhpss_services, transitioned_to: null, active: false}
+  food:                                        {label: "Food", service_type: food, transitioned_to: null, active: false}
+  non_food_items:                              {label: "Non-food items", service_type: non_food_items, transitioned_to: null, active: false}
+  cash_assistance:                             {label: "Cash assistance", service_type: cash_assistance, transitioned_to: null, active: false}
+  livelihoods:                                 {label: "Livelihoods", service_type: livelihoods, transitioned_to: null, active: false}
+  medical:                                     {label: "Medical", service_type: medical, transitioned_to: null, active: false}
+  nutrition:                                   {label: "Nutrition", service_type: nutrition, transitioned_to: null, active: false}
+  legal_support:                               {label: "Legal support", service_type: legal_support, transitioned_to: null, active: false}
+  documentation:                               {label: "Documentation", service_type: documentation, transitioned_to: null, active: false}
+  services_for_children_with_disabilities:     {label: "Services for children with disabilities", service_type: services_for_children_with_disabilities, transitioned_to: null, active: false}
+  sexual_and_reproductive_health:              {label: "Sexual and reproductive health", service_type: sexual_and_reproductive_health, transitioned_to: null, active: false}
+  shelter:                                     {label: "Shelter", service_type: shelter, transitioned_to: null, active: false}
+  wash:                                        {label: "WASH", service_type: wash, transitioned_to: null, active: false}
+  durable_solution_in_coordination_with_unhcr: {label: "Durable solution (in coordination with UNHCR)", service_type: durable_solution_in_coordination_with_unhcr, transitioned_to: null, active: false}
+  relocation:                                  {label: "Relocation", service_type: relocation, transitioned_to: null, active: false}
+  other_please_specify:                        {label: "Other", service_type: other_please_specify, transitioned_to: null, active: false}
+
+referral:
+  notes_template: "Referred by Child Helpline 116 (ref {referral_ref})"
+
+consent:
+  services_target: consent_for_services
+  disclosure_target: disclosure_other_orgs
+  basis_target: legitimate_basis
+
+update_types:
+  supplementary_information: {enabled: true}
+  complete_partial: {enabled: true}
+  correction: {enabled: true, requires_reason: true}
+  # Not built: refused with `update.type: not_supported` until its rules are agreed (KNOWN_GAPS.md).
+  re_referral: {enabled: false}
+
+protected_targets: [status, workflow, owned_by, assigned_user_names, approval_status_case_plan,
+                    approval_status_closure, referred_users, transferred_to_users]
+never_send: [plan, case_plan, recordings, attachments, photos, documents, file_links, token]
+
+# Operations-owned tuning.
+retry: {intervals_minutes: [1, 5, 30, 120]}
+flags: {supporting_material_indicator: false}

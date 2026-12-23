@@ -1,0 +1,4 @@
+{% extends "admin/change_form.html" %}
+{% block after_field_sets %}<h2>Reference tree</h2><table><thead><tr><th>Label</th><th>Code</th><th>Parent</th></tr></thead><tbody>
+{% for item in tree %}<tr><td style="padding-inline-start:{{ item.level }}em">{{ item.label }}</td><td>{{ item.code }}</td><td>{{ item.parent_code }}</td></tr>{% endfor %}
+</tbody></table>{% endblock %}
