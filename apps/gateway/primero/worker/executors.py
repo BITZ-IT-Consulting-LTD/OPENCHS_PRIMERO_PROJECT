@@ -259,14 +259,14 @@ class OperationExecutor:
             return
         if isinstance(exc, e.RateLimited):
             # The server is up but asks us to slow down: honour Retry-After (capped) and spend budget.
-            delay = max(capped_retry_after(exc.retry_after), self._jittered(op.retries_used))
+            delay = max(capped_retry_after(exc.retry_after), self._retry_delay(op.retries_used))
             self._retry_or_fail(op, exc, delay)
             return
         # Transient: an outage pauses everything without using this operation's budget.
         if circuit_open:
             self._park(op, OperationStatus.RETRY_WAIT, ErrorClass.TRANSIENT, exc, self._outage_delay())
         else:
-            delay = max(capped_retry_after(exc.retry_after), self._jittered(op.retries_used))
+            delay = max(capped_retry_after(exc.retry_after), self._retry_delay(op.retries_used))
             self._retry_or_fail(op, exc, delay)
 
     def _feed_circuit(self, op, exc) -> bool:
@@ -282,13 +282,23 @@ class OperationExecutor:
 
     def _retry_or_fail(self, op, exc, delay):
         if op.retries_used < len(self.cfg.retry_intervals_minutes):
-            self._park(op, OperationStatus.RETRY_WAIT, ErrorClass.TRANSIENT, exc, delay, use_budget=True)
+            with transaction.atomic():
+                number = op.retries_used + 1
+                self._park(op, OperationStatus.RETRY_WAIT, ErrorClass.TRANSIENT, exc, delay, use_budget=True)
+                record(
+                    "retry_scheduled",
+                    ActorType.SYSTEM,
+                    self.worker_id,
+                    referral=op.referral,
+                    operation=op,
+                    data={"step": op.step, "attempt_no": number, "duration_seconds": int(delay)},
+                )
         else:
             self._fail(op, exc)
 
     def _still_unresolved(self, op, exc, circuit_open=False):
         """Outcome unknown (or the reconciliation read failed): stay unresolved, check again later."""
-        delay = self._outage_delay() if circuit_open else self._jittered(op.retries_used)
+        delay = self._outage_delay() if circuit_open else self._retry_delay(op.retries_used)
         self._park(op, OperationStatus.UNRESOLVED, ErrorClass.UNCERTAIN, exc, delay, use_budget=not circuit_open)
 
     def _crashed(self, op):
@@ -311,15 +321,17 @@ class OperationExecutor:
                 self.worker_id,
                 status=OperationStatus.UNRESOLVED,
                 last_error_class=ErrorClass.UNCERTAIN,
-                next_attempt_at=after(self._jittered(op.retries_used)),
+                next_attempt_at=after(self._retry_delay(op.retries_used)),
                 lease_owner=None,
                 lease_until=None,
             )
         except LeaseLost:
             log.warning("operation %s: lease lost while parking a crash", op.id)
 
-    def _jittered(self, index: int) -> float:
-        return full_jitter(self._interval(index))
+    def _retry_delay(self, index: int) -> float:
+        """Seconds to wait before retry `index`: the exact configured interval, jittered only on opt-in."""
+        interval = self._interval(index)
+        return full_jitter(interval) if self.cfg.retry_jitter else interval
 
     def _outage_delay(self) -> float:
         return full_jitter(settings.PRIMERO["CIRCUIT_COOLDOWN_SECONDS"])

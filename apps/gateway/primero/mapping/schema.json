@@ -275,6 +275,10 @@
             "type": "number",
             "exclusiveMinimum": 0
           }
+        },
+        "jitter": {
+          "type": "boolean",
+          "description": "Opt in to full jitter: each wait becomes a random time up to its interval. Default false: exact waits."
         }
       },
       "additionalProperties": false,

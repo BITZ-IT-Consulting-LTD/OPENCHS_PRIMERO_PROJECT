@@ -79,6 +79,7 @@ class MappingConfig:
     protected_targets: frozenset
     never_send: frozenset
     retry_intervals_minutes: tuple[float, ...]
+    retry_jitter: bool  # opt-in: random wait up to each interval; default exact waits
     flags: dict
     # Every row of every lookup table, including known codes that are still unmapped
     # (blank Primero ID). Not used for sending; for the worksheet and `check` tooling.
@@ -308,6 +309,7 @@ def build_mapping(
         protected_targets=frozenset(data["protected_targets"]),
         never_send=frozenset(data["never_send"]),
         retry_intervals_minutes=tuple(data["retry"]["intervals_minutes"]),
+        retry_jitter=bool(data["retry"].get("jitter", False)),
         flags=data.get("flags") or {},
         sheets=sheets,
         approval=data.get("approval") or {},

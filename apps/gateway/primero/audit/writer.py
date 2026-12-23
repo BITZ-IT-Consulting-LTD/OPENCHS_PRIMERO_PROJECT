@@ -39,6 +39,7 @@ ALLOWED_DATA_KEYS = frozenset(
         "window_start",
         "duration_seconds",
         "last_purged_hash",
+        "event_id",
         # Consent and lawful-basis decision: metadata only, never case content.
         "consent_status",
         "previous_consent_status",
@@ -109,6 +110,8 @@ EVENT_TYPES = frozenset(
         "client_key_created",
         "client_key_revoked",
         "admin_viewed",
+        "audit_viewed",
+        "retry_scheduled",
         "consent_recorded",
         "purge_run",
         "purge_checkpoint",

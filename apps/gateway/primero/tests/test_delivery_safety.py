@@ -321,14 +321,14 @@ def test_full_jitter_spreads_delays_within_bounds(monkeypatch):
     assert backoff.full_jitter(120) == 60
 
 
-def test_retry_delay_is_jittered(submit, worker, monkeypatch):
-    monkeypatch.setattr(backoff.random, "uniform", lambda low, high: 0.0)  # worst case: the minimum
+def test_retry_delay_is_the_exact_interval_by_default(submit, worker, monkeypatch):
+    monkeypatch.setattr(backoff.random, "uniform", lambda low, high: 0.0)  # would be the minimum if jittered
     store.set_scenario("rate_limited:0")
     op = submit()
     worker.tick()
     op = reload(op)
     assert op.status == "retry_wait"
-    assert op.next_attempt_at < timezone.now() + timedelta(seconds=5)  # not the full 15 s interval
+    assert op.next_attempt_at > timezone.now() + timedelta(seconds=10)  # the full 15 s interval
 
 
 def test_retry_after_is_capped_and_counts_toward_the_budget(submit, worker, settings):

@@ -480,6 +480,23 @@ class AuditEventAdmin(ReadOnlyOperatorAdmin):
         "hash",
     )
 
+    def changelist_view(self, request, extra_context=None):
+        """Show the trail to permitted staff only, and audit (`audit_viewed`) each opening of the list."""
+        if self.has_view_permission(request):
+            record("audit_viewed", ActorType.OPERATOR, request.user.get_username(), data={"reason_code": "list"})
+        return super().changelist_view(request, extra_context)
+
+    def change_view(self, request, object_id, form_url="", extra_context=None):
+        """Audit (`audit_viewed`) each opening of one event; refused users get nothing and leave no event."""
+        if (
+            self.has_view_permission(request)
+            and str(object_id).isdigit()
+            and AuditEvent.objects.filter(pk=object_id).exists()
+        ):
+            data = {"reason_code": "detail", "event_id": int(object_id)}
+            record("audit_viewed", ActorType.OPERATOR, request.user.get_username(), data=data)
+        return super().change_view(request, object_id, form_url, extra_context)
+
 
 @admin.register(ClientCredential)
 class ClientCredentialAdmin(ReadOnlyOperatorAdmin):
