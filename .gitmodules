@@ -1,0 +1,4 @@
+[submodule "apps/openchs"]
+	path = apps/openchs
+	url = https://github.com/BITZ-IT-Consulting-LTD/CHS-LS.git
+	branch = 31-referral-completeness-lawfulness
