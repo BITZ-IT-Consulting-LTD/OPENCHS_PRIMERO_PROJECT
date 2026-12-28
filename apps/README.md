@@ -2,7 +2,7 @@
 
 | App | Path | Role | Status |
 |---|---|---|---|
-| **OPENCHS** | [`openchs/`](openchs/README.md) | Child Helpline 116 case management. Hosts the D2 referral features: **Refer to CPIMS+**, the optional ABR ID, validation, technical status and **Send Update** | Placeholder. Will be added as a git submodule pointing at the OpenCHS repository |
+| **OPENCHS** | [`openchs/`](openchs) | Child Helpline 116 case management. Hosts the D2 referral features: **Refer to CPIMS+**, the optional ABR ID, validation, technical status and **Send Update** | Git submodule → private `BITZ-IT-Consulting-LTD/CHS-LS` (branch `31-referral-completeness-lawfulness`). D2 #30–#34, #68, #70 implemented; review in CHS-LS PR #1 |
 | **BITZ Integration Gateway** | [`gateway/`](gateway/README.md) | D3 outbound REST API client between OPENCHS and Primero CPIMS+ | Planned layout only; no code yet |
 
 ```
