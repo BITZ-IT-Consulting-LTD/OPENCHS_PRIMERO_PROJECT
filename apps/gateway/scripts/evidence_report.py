@@ -224,7 +224,10 @@ def render(catalogue, lesotho, results, docs, version, ran_at, tester=DEFAULT_TE
         if reason:
             les_text += f". {' '.join(str(reason).split())}"
         if les.get("date"):
-            les_text += f" ({les['date']}, `{les.get('code_version', '?')}`, {les.get('cpims_display_id', '')})"
+            parts = [str(les["date"])]
+            parts += [f"`{les['code_version']}`"] if les.get("code_version") else []
+            parts += [str(les[k]) for k in ("tester", "cpims_display_id", "evidence") if les.get(k)]
+            les_text += f" ({', '.join(parts)})"
         out.append(f"| Lesotho (level 3) | {cell(les_text)} |")
 
     out += ["", "## Failed tests and scenarios not tested", ""]

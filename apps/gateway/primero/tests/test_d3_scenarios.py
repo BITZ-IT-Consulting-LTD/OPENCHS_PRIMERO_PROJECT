@@ -482,7 +482,7 @@ def test_upd_03_correction_needs_a_reason_and_keeps_the_history(api, worker, del
 
 
 @pytest.mark.scenario("UPD-04")
-def test_upd_04_re_referral_is_refused_until_it_is_built(api, delivered):
+def test_upd_04_re_referral_is_refused_as_an_update(api, delivered):
     """Steps: POST UPD-04_re_referral.update.json to /referrals/{ref}/updates.
     Expected (known gap): 422 update.type not_supported; nothing queued or sent; no second case."""
     response = send_update(

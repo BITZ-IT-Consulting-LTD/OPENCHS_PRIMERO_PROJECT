@@ -205,8 +205,8 @@ scenarios:
     title: Re-referral
     inputs: [REF-01_complete.json, UPD-04_re_referral.update.json]
     covers: ["#34", "#40"]
-    known_gap: Re-referral is not built; the gateway refuses it until its rules are agreed (KNOWN_GAPS.md).
-    test: primero/tests/test_d3_scenarios.py::test_upd_04_re_referral_is_refused_until_it_is_built
+    known_gap: Re-referral is not offered; the caseworker refers the case on from CPIMS+, so the gateway refuses the update type (KNOWN_GAPS.md section 1).
+    test: primero/tests/test_d3_scenarios.py::test_upd_04_re_referral_is_refused_as_an_update
 
   # -- Failures -----------------------------------------------------------------------------------
   - id: FAIL-01

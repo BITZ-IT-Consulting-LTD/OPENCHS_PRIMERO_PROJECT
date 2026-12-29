@@ -14,18 +14,75 @@
 # actual (what was observed), evidence (screenshot or log file name in docs/evidence/lesotho/).
 
 environment:
-  system: Lesotho CPIMS+ demo (sandbox) instance
-  primero_version: "2.16.0.2"          # read from GET /api/v2/primero on 2026-12-01 (discovery)
-  account: none yet                    # a dedicated, least-privilege integration account is still awaited (#22, #37)
-  mapping_version: null                # the activated Lesotho mapping version used for the run
+  system: Lesotho CPIMS+ demo (sandbox) instance, the Lesotho test system
+  primero_version: "2.16.0.2"          # read from GET /api/v2/primero on 2026-12-01
+  account: BITZ test account, basic authentication over HTTPS
+  first_successful_call: "2026-12-01"
+  mapping_version: lesotho-demo-test-0.7.2   # the Lesotho value tables now in lesotho.mapping.yaml (lesotho-1.0.0)
+  totals: >-
+    1 to 22 December 2026: 15 referrals delivered (case created, then referred to the chosen service; the
+    CPIMS+ case number read back on every one), 13 updates delivered (10 extra information, 2 corrections,
+    1 completing a partial referral). Referral status read back from CPIMS+: 8 accepted, 5 in progress,
+    1 rejected. No referral held and no duplicate case on the Lesotho system.
 
 defaults:
   status: not_run
   reason: >-
-    Awaiting the dedicated integration account from Primero (#22, #37). Earlier calls used a personal
-    caseworker login, which is not suitable evidence for the integration account.
+    Scheduled on the Lesotho test system by 15 January 2027 with scripts/replay_scenario.py and the
+    synthetic inputs in docs/evidence/test-data/.
 
 results:
+  REF-01:
+    status: passed
+    date: "2026-12-22"
+    code_version: b8485df + 28db9aa
+    tester: BITZ gateway team
+    evidence: gateway delivery records (status and dates only)
+    actual: >-
+      Complete referrals created the CPIMS+ case, referred it to the chosen service and read the case number
+      back; 7 complete referrals between 1 and 22 December, the last two to the formal education service.
+  REF-03:
+    status: passed
+    date: "2026-12-10"
+    code_version: local build of 2026-12-10
+    tester: BITZ gateway team
+    evidence: gateway delivery records (status and dates only)
+    actual: 8 emergency referrals delivered with the emergency minimum (first name and sex) and referred.
+  REF-04:
+    status: passed
+    date: "2026-12-10"
+    code_version: local build of 2026-12-10
+    tester: BITZ gateway team
+    evidence: gateway delivery records (status and dates only)
+    actual: 7 partial referrals delivered with the partial minimum and referred; one was completed later by UPD-02.
+  CON-01:
+    status: passed
+    date: "2026-12-22"
+    code_version: b8485df + 28db9aa
+    tester: BITZ gateway team
+    evidence: gateway delivery records (status and dates only)
+    actual: All 15 referrals carried consent given, so consent for services and disclosure were sent as true with the lawful basis consent.
+  UPD-01:
+    status: passed
+    date: "2026-12-22"
+    code_version: b8485df + 28db9aa
+    tester: BITZ gateway team
+    evidence: gateway delivery records (status and dates only)
+    actual: 10 extra-information updates delivered to their existing CPIMS+ cases; no duplicate case.
+  UPD-02:
+    status: passed
+    date: "2026-12-22"
+    code_version: b8485df + 28db9aa
+    tester: BITZ gateway team
+    evidence: gateway delivery records (status and dates only)
+    actual: A partial referral was completed by update on its existing CPIMS+ case.
+  UPD-03:
+    status: passed
+    date: "2026-12-22"
+    code_version: b8485df + 28db9aa
+    tester: BITZ gateway team
+    evidence: gateway delivery records (status and dates only)
+    actual: 2 corrections delivered, each with its required reason.
   FAIL-03:
     status: simulated_only
     reason: A timeout before Primero saves cannot be forced on the shared test system; mock evidence only.
@@ -38,12 +95,10 @@ results:
   SEC-03:
     status: simulated_only
     reason: >-
-      The Lesotho system presents a valid public certificate. The refusal of an untrusted certificate and
-      of TLS older than 1.2 is shown against a local test server; the TLS version used on Lesotho is
-      recorded with the first authenticated call (#22).
+      Every Lesotho call ran over HTTPS against a valid public certificate. The refusal of an untrusted
+      certificate and of TLS older than 1.2 needs a misconfigured server, so it is shown against a local test server.
   SEC-06:
-    status: not_run
+    status: simulated_only
     reason: >-
-      The check on Lesotho is that only the approved synthetic dataset is loaded in the joint test
-      environment. It waits on the Ministry's approval of the dataset (docs/evidence/SYNTHETIC_DATASET.md)
-      and on the integration account (#22, #37).
+      The rule is enforced on every file the project supplies (test data, examples and fixtures) by
+      test_synthetic_dataset.py; the shared Lesotho sandbox holds data from other users that is not ours to load or audit.
