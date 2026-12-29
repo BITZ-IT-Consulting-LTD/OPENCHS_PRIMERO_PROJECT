@@ -8,7 +8,7 @@ The design is in [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md), which starts wi
 
 | Document | For |
 |---|---|
-| [System design](docs/SYSTEM_DESIGN.md) and its [design record](docs/DESIGN_REVIEW.md) | How and why the gateway works; the points verified on the Lesotho test system |
+| [System design](docs/SYSTEM_DESIGN.md) | How and why the gateway works, and what was verified on the Lesotho test system (§18.1) |
 | [API guide](docs/API_GUIDE.md) and [openapi.yaml](docs/openapi.yaml) | OPENCHS developers: every call with sample requests and responses; the machine-readable specification |
 | [Field mapping](docs/FIELD_MAPPING.md) | Each OPENCHS field, its CPIMS+ field and its approval (generated from the mapping) |
 | [Setup, configuration and support](docs/SETUP_AND_SUPPORT.md) | Installing, configuring and running the gateway; alerts and what to do |

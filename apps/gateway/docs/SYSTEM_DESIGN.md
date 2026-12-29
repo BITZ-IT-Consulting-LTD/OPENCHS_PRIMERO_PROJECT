@@ -72,7 +72,7 @@ flowchart LR
 | What is not built, and the limits | [KNOWN_GAPS.md](KNOWN_GAPS.md) |
 | Test scenarios, with inputs, expected and actual results | [evidence/D3_TEST_REPORT.md](evidence/D3_TEST_REPORT.md); the test levels are §17 |
 | Security test results | [SECURITY_TEST_REPORT.md](SECURITY_TEST_REPORT.md); the design is §13 |
-| Design record and the points verified on the Lesotho test system | [DESIGN_REVIEW.md](DESIGN_REVIEW.md) |
+| What was verified on the Lesotho test system | §18.1 |
 | Deployment, acceptance and rollback of configured integrations | [GATEWAY_INTEGRATIONS_RUNBOOK.md](GATEWAY_INTEGRATIONS_RUNBOOK.md); [GATEWAY_SECURITY_REVIEW.md](GATEWAY_SECURITY_REVIEW.md) |
 | Data model, state machine, retries, concurrency | §5, §9, §10, §11 |
 | Alerts, the watchdog and the readiness check | §14.4 to §14.6 |
@@ -100,7 +100,7 @@ flowchart LR
 15. [Performance and capacity](#15-performance-and-capacity)
 16. [Deployment design](#16-deployment-design)
 17. [Test design](#17-test-design)
-18. [Assumptions, verification items and decisions](#18-assumptions-verification-items-and-decisions)
+18. [Verification and decisions](#18-verification-and-decisions)
 
 **Appendices**
 - [A. Example payloads](#appendix-a-example-payloads)
@@ -2367,11 +2367,11 @@ These are the Level 3 checks. Results are recorded in [evidence/lesotho-results.
 
 ---
 
-## 18. Assumptions, verification items and decisions
+## 18. Verification and decisions
 
-### 18.1 Items to verify on the Lesotho API
+### 18.1 Verified on Primero source and the Lesotho test system
 
-Each assumption about Primero is checked against Primero's source (tags `v2.16.0` and `v2.16.0.2`, and `main`, identical for every file cited). Source cannot show configuration (forms, roles, authentication mode), so those points were checked on the Lesotho test system: a BITZ test account on the Lesotho CPIMS+ demo instance (Primero 2.16.0.2), basic authentication over HTTPS. The first successful call was on 1 December 2026. Between 1 and 22 December 2026 the gateway delivered 15 referrals and 13 updates there.
+Each assumption about Primero is checked against Primero's source (tags `v2.16.0` and `v2.16.0.2`, and `main`, identical for every file cited). Source cannot show configuration (forms, roles, authentication mode), so those points were checked on the Lesotho test system: a BITZ test account on the Lesotho CPIMS+ demo instance (Primero 2.16.0.2), basic authentication over HTTPS. The first successful call was on 1 December 2026. Between 1 and 22 December 2026 the gateway delivered 15 referrals there, all with consent given (8 emergency, 7 partial), for child protection, psychosocial support and formal education, each created, referred and its case number read back, with no duplicate case. It also delivered 13 updates: 10 with extra information, 2 corrections and 1 completing a partial referral. CPIMS+ reported 8 referrals accepted, 5 in progress and 1 rejected. `DELETE /tokens` is never called, because it would end the account's other sessions (§7.1).
 
 **Authentication on Lesotho (§7.1):** basic authentication over HTTPS works on the test system. The gateway also supports bearer, identity-provider and session modes, chosen by configuration. The proxy must forward `Authorization` for Basic. Primero itself never issues a JWT.
 
@@ -2593,7 +2593,7 @@ INSERT INTO primero_audit_event (...) VALUES (...);
 |---|---|
 | #30, #33, #34 (OPENCHS-facing contract) | `api/`, `services/submission.py`, `services/queries.py`, `callbacks/` |
 | #31, #32 (validation, ABR) | `mapping/engine.py`, `mapping/transforms.py` |
-| #36 (design and interface) | This document (section 6); `docs/API_GUIDE.md`; `docs/DESIGN_REVIEW.md` |
+| #36 (design and interface) | This document (sections 6 and 18.1); `docs/API_GUIDE.md` |
 | #37 (login, limited account) | `client/auth.py`, `client/http.py` |
 | #38 (minimum data, mapping) | `mapping/`, `config/lesotho.mapping.yaml` |
 | #39 (create referral, UUID) | `worker/executors.py: CreateReferralExecutor` |
