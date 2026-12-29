@@ -13,23 +13,23 @@ a guessed value. *Lesotho-tested* means the rule was exercised on the Lesotho CP
 
 | # | OPENCHS field | Meaning | CPIMS+ field | Conversion | Required in | Lesotho-tested | Approval |
 |---|---|---|---|---|---|---|---|
-| 1 | `case.clients[0].contact_fullname` | Child's full name (split into first, middle, last) | `name_first` | `split_name.first` | standard, emergency, partial | yes | Approved (D3 field mapping, 2026-12-29) |
-| 2 | `case.clients[0].contact_fullname` | Child's full name (split into first, middle, last) | `name_middle` | `split_name.middle` | - | yes | Approved (D3 field mapping, 2026-12-29) |
-| 3 | `case.clients[0].contact_fullname` | Child's full name (split into first, middle, last) | `name_last` | `split_name.last` | standard | yes | Approved (D3 field mapping, 2026-12-29) |
-| 4 | `case.clients[0].contact_sex_id` | Child's sex (OPENCHS Gender code) | `sex` | `lookup:sex` | standard, emergency, partial | yes | Approved (D3 field mapping, 2026-12-29) |
-| 5 | `case.clients[0].contact_age` | Child's age in years | `age` | `age_from_value` | standard | yes | Approved (D3 field mapping, 2026-12-29) |
-| 6 | `case.clients[0].contact_dob` | Child's date of birth | `date_of_birth` | `epoch_or_iso_to_date:Africa/Maseru` | - | yes | Approved (D3 field mapping, 2026-12-29) |
-| 7 | `case.clients[0].contact_location_id_4 or case.clients[0].contact_location_id_3 or case.clients[0].contact_location_id_2 or case.clients[0].contact_location_id_1` | Child's location, most specific level first | `location_current` | `lookup:location` | - | yes | Approved (D3 field mapping, 2026-12-29) |
-| 8 | `case.cat_id_4 or case.cat_id_3 or case.cat_id_2 or case.cat_id_1` | Case category, most specific level first | `protection_concerns` | `multi_lookup:protection_concern` | standard | yes | Approved (D3 field mapping, 2026-12-29) |
-| 9 | `case.id` | OPENCHS case number (helpline reference) | `other_org_reference_no` | `trim` | - | yes | Approved (D3 field mapping, 2026-12-29) |
-| 10 | `case.narrative` | Case narrative (sent as a case note) | `notes_section` | `note_entry:Helpline report` | - | yes | Approved (D3 field mapping, 2026-12-29) |
-| 11 | `case.clients[0].contact_phone` | Child's telephone number | `telephone_current` | `trim` | - | yes | Approved (D3 field mapping, 2026-12-29) |
-| 12 | `referral.abr_id` | ABR ID (birth registration number) | `other_id_type` | `constant:Birth registration number (ABR)` | - | yes | Approved (D3 field mapping, 2026-12-29) |
-| 13 | `referral.abr_id` | ABR ID (birth registration number) | `other_id_no` | `digits_only` | - | yes | Approved (D3 field mapping, 2026-12-29) |
-| 14 | `referral.consent` | consent for services (true when consent is given) | `consent_for_services` | consent decision | - | yes | Approved (D3 field mapping, 2026-12-29) |
-| 15 | `referral.consent` | consent to share with other organisations | `disclosure_other_orgs` | consent decision | - | yes | Approved (D3 field mapping, 2026-12-29) |
-| 16 | `referral.consent` | lawful basis (consent or vital interests) | `legitimate_basis` | consent decision | - | yes | Approved (D3 field mapping, 2026-12-29) |
-| 17 | `referral.service_code` | Service chosen on the Refer screen | referral `service` and recipient (`transitioned_to`) | services table | all | yes | Approved (D3 field mapping, 2026-12-29) |
+| 1 | `case.clients[0].contact_fullname` | Child's full name (split into first, middle, last) | `name_first` | `split_name.first` | standard, emergency, partial | yes | Approved |
+| 2 | `case.clients[0].contact_fullname` | Child's full name (split into first, middle, last) | `name_middle` | `split_name.middle` | - | yes | Approved |
+| 3 | `case.clients[0].contact_fullname` | Child's full name (split into first, middle, last) | `name_last` | `split_name.last` | standard | yes | Approved |
+| 4 | `case.clients[0].contact_sex_id` | Child's sex (OPENCHS Gender code) | `sex` | `lookup:sex` | standard, emergency, partial | yes | Approved |
+| 5 | `case.clients[0].contact_age` | Child's age in years | `age` | `age_from_value` | standard | yes | Approved |
+| 6 | `case.clients[0].contact_dob` | Child's date of birth | `date_of_birth` | `epoch_or_iso_to_date:Africa/Maseru` | - | yes | Approved |
+| 7 | `case.clients[0].contact_location_id_4 or case.clients[0].contact_location_id_3 or case.clients[0].contact_location_id_2 or case.clients[0].contact_location_id_1` | Child's location, most specific level first | `location_current` | `lookup:location` | - | yes | Approved |
+| 8 | `case.cat_id_4 or case.cat_id_3 or case.cat_id_2 or case.cat_id_1` | Case category, most specific level first | `protection_concerns` | `multi_lookup:protection_concern` | standard | yes | Approved |
+| 9 | `case.id` | OPENCHS case number (helpline reference) | `other_org_reference_no` | `trim` | - | yes | Approved |
+| 10 | `case.narrative` | Case narrative (sent as a case note) | `notes_section` | `note_entry:Helpline report` | - | yes | Approved |
+| 11 | `case.clients[0].contact_phone` | Child's telephone number | `telephone_current` | `trim` | - | yes | Approved |
+| 12 | `referral.abr_id` | ABR ID (birth registration number) | `other_id_type` | `constant:Birth registration number (ABR)` | - | yes | Approved |
+| 13 | `referral.abr_id` | ABR ID (birth registration number) | `other_id_no` | `digits_only` | - | yes | Approved |
+| 14 | `referral.consent` | consent for services (true when consent is given) | `consent_for_services` | consent decision | - | yes | Approved |
+| 15 | `referral.consent` | consent to share with other organisations | `disclosure_other_orgs` | consent decision | - | yes | Approved |
+| 16 | `referral.consent` | lawful basis (consent or vital interests) | `legitimate_basis` | consent decision | - | yes | Approved |
+| 17 | `referral.service_code` | Service chosen on the Refer screen | referral `service` and recipient (`transitioned_to`) | services table | all | yes | Approved |
 
 The referral itself is created on the case with the note `Referred by Child Helpline 116 (ref {referral_ref})`, so a caseworker can trace it to
 the helpline. Never sent, whatever the request holds: `attachments`, `case_plan`, `documents`, `file_links`, `photos`, `plan`, `recordings`, `token`. Never written by an update: `approval_status_case_plan`, `approval_status_closure`, `assigned_user_names`, `owned_by`, `referred_users`, `status`, `transferred_to_users`, `workflow`.

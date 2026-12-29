@@ -48,6 +48,7 @@ def render(cfg, register: dict, mapping_path: Path) -> str:
         for target in spec.get("required", []):
             required_in.setdefault(target, []).append(profile)
     status = approval(cfg)
+    row_status = "Approved" if status.startswith("Approved") else status
 
     out = [
         "# Field mapping: OPENCHS to Lesotho Primero CPIMS+",
@@ -77,7 +78,7 @@ def render(cfg, register: dict, mapping_path: Path) -> str:
         out.append(
             f"| {n} | `{cell(source)}` | {cell(info.get('name'))} | {target} | `{cell(conversion)}` | "
             f"{cell(', '.join(required_in.get(rule.target, [])))} | {'yes' if info.get('demo_tested') else 'no'} "
-            f"| {status} |"
+            f"| {row_status} |"
         )
     consent = cfg.consent
     consent_info = fields.get("referral.consent", {})
@@ -90,14 +91,14 @@ def render(cfg, register: dict, mapping_path: Path) -> str:
             n += 1
             out.append(
                 f"| {n} | `referral.consent` | {meaning} | `{target}` | consent decision | - | "
-                f"{'yes' if consent_info.get('demo_tested') else 'no'} | {status} |"
+                f"{'yes' if consent_info.get('demo_tested') else 'no'} | {row_status} |"
             )
     service_info = fields.get("referral.service_code", {})
     n += 1
     out.append(
         f"| {n} | `referral.service_code` | {cell(service_info.get('name'))} | referral `service` and recipient "
         f"(`transitioned_to`) | services table | all | {'yes' if service_info.get('demo_tested') else 'no'} | "
-        f"{status} |"
+        f"{row_status} |"
     )
     note = (cfg.referral or {}).get("notes_template", "")
     out += [
