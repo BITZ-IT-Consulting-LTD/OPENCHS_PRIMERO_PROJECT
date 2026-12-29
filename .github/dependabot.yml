@@ -1,0 +1,29 @@
+version: 2
+updates:
+  # Python runtime and test dependencies of the gateway (requirements/base.txt, requirements/dev.txt).
+  - package-ecosystem: pip
+    directory: /apps/gateway/requirements
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      security-and-minor:
+        update-types: [minor, patch]
+
+  # Base image of the gateway (Dockerfile).
+  - package-ecosystem: docker
+    directory: /apps/gateway
+    schedule:
+      interval: weekly
+
+  # Pinned images of the Compose files (postgres, redis, nginx).
+  - package-ecosystem: docker-compose
+    directory: /apps/gateway
+    schedule:
+      interval: weekly
+
+  # Workflow actions.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

@@ -1,0 +1,8 @@
+{% extends "admin/index.html" %}
+
+{% block content %}
+{% if perms.primero.view_mappingdraft %}<p><a href="{% url 'gateway-workbench' %}">Mapping workbench</a></p>{% endif %}
+<p><a class="button" href="{% url 'primero-admin-status' %}">Gateway status</a>
+  <a class="button" href="{% url 'primero-admin-mapping' %}">Mapping</a></p>
+{{ block.super }}
+{% endblock %}

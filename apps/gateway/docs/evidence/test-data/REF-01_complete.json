@@ -1,0 +1,34 @@
+{
+  "referral": {
+    "openchs_referral_id": "SYN-REF-01-1",
+    "service_code": "health_medical_service",
+    "initiated_by": "agent.test01",
+    "confirmed_at": "2026-12-01T09:00:00+02:00",
+    "emergency": false,
+    "partial": false,
+    "reporter_anonymous": false,
+    "supervisor_consulted": false,
+    "abr_id": "",
+    "consent": {
+      "status": "given",
+      "lawful_basis": "consent",
+      "obtained_from": "child",
+      "supervisor_authorised_by": null
+    }
+  },
+  "case": {
+    "id": "SYN-REF-01",
+    "narrative": "Synthetic narrative for testing only. No real child or event is described.",
+    "created_on": "1764572400",
+    "cat_id_1": "362263",
+    "reporter_phone": "0000000000",
+    "clients": [
+      {
+        "contact_fullname": "Test Child Example",
+        "contact_sex_id": "122",
+        "contact_age": "12",
+        "contact_location_id_2": "LS-CC-07"
+      }
+    ]
+  }
+}

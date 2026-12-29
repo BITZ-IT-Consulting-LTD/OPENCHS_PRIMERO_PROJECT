@@ -1,0 +1,36 @@
+openchs_code,openchs_label,primero_id,expected_label,approved,approved_by,approved_on,note
+362432,Abuse > Child Exploitation,serious_medical_condition,Child exploitation (child labour / early child marriage / sexual exploitation),yes,BITZ gateway team,2026-12-29,matched by label
+362420,Abuse > Child Neglect,rape,In need of care or protection (neglect / abandonment / orphanhood),yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+362235,Abuse > Emotional & Psychological Abuse,physical_abuse_violence,Abuse (physical / emotional),yes,BITZ gateway team,2026-12-29,matched by label
+362413,Abuse > Murder,physical_abuse_violence,Abuse (physical / emotional),yes,BITZ gateway team,2026-12-29,matched by label
+362247,Abuse > Online Sexual Abuse & Violence,sexual_abuse_violence,"Sexual abuse, exploitation and violence",yes,BITZ gateway team,2026-12-29,matched by label
+362263,Abuse > Physical Violence,physical_abuse_violence,Abuse (physical / emotional),yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+362271,Abuse > Sexual Violence,sexual_abuse_violence,"Sexual abuse, exploitation and violence",yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+362365,Counseling > Addiction,functional_difficulty_hearing,Behavioural problems (alcohol / drug abuse / other,yes,BITZ gateway team,2026-12-29,matched by label
+362314,Information Inquiry > Birth Registration,lack_of_documentation_birth_registration,Lack of documentation / birth registration,yes,BITZ gateway team,2026-12-29,matched by label
+363101,Abuse,physical_abuse_violence,Abuse (physical / emotional),yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363102,Abuse > Child Sacrifice,physical_abuse_violence,Abuse (physical / emotional),yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363103,Abuse > Child Neglect,rape,In need of care or protection (neglect / abandonment / orphanhood),yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363104,Child Neglect > Denial of Education,rape,In need of care or protection (neglect / abandonment / orphanhood),yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363105,Abuse > Child Trafficking,hazardous_work,Child trafficking/forced labour/hazardous work,yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363106,Abuse > Concealment of birth,physical_abuse_violence,Abuse (physical / emotional),yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363109,Abuse > Internal Trafficking,hazardous_work,Child trafficking/forced labour/hazardous work,yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363110,Abuse > Murder,physical_abuse_violence,Abuse (physical / emotional),yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363111,Murder > Attempted Murder,physical_abuse_violence,Abuse (physical / emotional),yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363112,Abuse > Mysterious Death,physical_abuse_violence,Abuse (physical / emotional),yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363113,Abuse > Physical Abuse,physical_abuse_violence,Abuse (physical / emotional),yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363114,Physical Abuse > Attempted murder,physical_abuse_violence,Abuse (physical / emotional),yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363115,Physical Abuse > Corporal Punishment,physical_abuse_violence,Abuse (physical / emotional),yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363116,Physical Abuse > Murder,physical_abuse_violence,Abuse (physical / emotional),yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363117,Abuse > Poisoning,physical_abuse_violence,Abuse (physical / emotional),yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363118,Abuse > Sexual Violence,sexual_abuse_violence,"Sexual abuse, exploitation and violence",yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363119,Sexual Violence > Defilement,sexual_abuse_violence,"Sexual abuse, exploitation and violence",yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363120,Sexual Violence > Early/Forced Marriage,serious_medical_condition,Child exploitation (child labour / early child marriage / sexual exploitation),yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363121,Sexual Violence > Exposure to Pornographic Materials,sexual_abuse_violence,"Sexual abuse, exploitation and violence",yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363122,Sexual Violence > FGM,sexual_abuse_violence,"Sexual abuse, exploitation and violence",yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363123,Sexual Violence > General,sexual_abuse_violence,"Sexual abuse, exploitation and violence",yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363124,Sexual Violence > Sodomy,sexual_abuse_violence,"Sexual abuse, exploitation and violence",yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363125,Sexual Violence > Teenage Pregnancy,difficulty_communicating,Teenage pregnancy / young mothers,yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363127,Counselling > Addiction,functional_difficulty_hearing,Behavioural problems (alcohol / drug abuse / other,yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+363176,Information Inquiry > Birth Registration,lack_of_documentation_birth_registration,Lack of documentation / birth registration,yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system
+*,Any other category (fallback),other,Other,yes,BITZ gateway team,2026-12-29,tested on the Lesotho test system

@@ -1,0 +1,13 @@
+.env
+.venv/
+data/
+staticfiles/
+.pytest_cache/
+deploy/nginx/tls/
+deploy/nginx/acme/
+backups/
+.cache/
+.local/
+.coverage
+htmlcov/
+.env.*-backup

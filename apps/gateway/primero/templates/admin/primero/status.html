@@ -1,0 +1,150 @@
+{% extends "admin/base_site.html" %}
+
+{% block extrastyle %}{{ block.super }}
+<style>
+  .gw-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+  .gw-panel { border: 1px solid var(--hairline-color); border-radius: 6px; padding: 12px 16px; }
+  .gw-panel h2 { margin-top: 0; }
+  .gw-wide { grid-column: 1 / -1; }
+  .gw-panel form { margin-top: 8px; }
+  .gw-panel table { width: 100%; }
+  .gw-ok { color: #15803d; font-weight: 600; }
+  .gw-bad { color: #b91c1c; font-weight: 600; }
+  .gw-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .gw-tile { border: 1px solid var(--hairline-color); border-radius: 6px; padding: 10px 14px; }
+  .gw-tile b { display: block; font-size: 1.8em; line-height: 1.2; }
+  .gw-tile small { color: var(--body-quiet-color); }
+  .gw-tile.gw-hot { border-color: #b91c1c; }
+  .gw-tile.gw-hot b { color: #b91c1c; }
+  .gw-banner { padding: 10px 16px; border-radius: 6px; margin-bottom: 16px; font-weight: 600; color: #fff; }
+</style>
+{% endblock %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs"><a href="{% url 'admin:index' %}">Home</a> &rsaquo; Gateway status</div>
+{% endblock %}
+
+{% block content %}
+<div class="gw-banner" style="background: {% if ready %}#15803d{% else %}#b91c1c{% endif %}">
+  {% if ready %}Ready to accept referrals{% else %}Not ready: see the failed checks below (database, mapping, secrets or worker){% endif %}
+</div>
+
+<div class="gw-tiles" id="gw-counts">
+  <div class="gw-tile"><b>{{ counts.queue_size }}</b>Queue size<br><small>{{ counts.queued }} waiting, {{ counts.sending }} sending</small></div>
+  <div class="gw-tile{% if counts.failed %} gw-hot{% endif %}"><b>{{ counts.failed }}</b>Failed<br><small>delivery gave up</small></div>
+  <div class="gw-tile{% if counts.retries_exhausted %} gw-hot{% endif %}"><b>{{ counts.retries_exhausted }}</b>Retries exhausted<br><small>whole retry budget used</small></div>
+  <div class="gw-tile{% if counts.needs_attention %} gw-hot{% endif %}"><b>{{ counts.needs_attention }}</b>Needs attention<br><small>{{ counts.needs_action }} needs action, {{ counts.unresolved }} unresolved</small></div>
+  <div class="gw-tile{% if counts.reconciliation_backlog %} gw-hot{% endif %}"><b>{{ counts.reconciliation_backlog }}</b>Reconciliation backlog<br><small>{{ counts.reconciliation_stuck }} stuck{% if counts.oldest_unresolved %}, oldest {{ counts.oldest_unresolved|timesince }}{% endif %}</small></div>
+  <div class="gw-tile{% if counts.links_missing %} gw-hot{% endif %}"><b>{{ counts.links_missing }}</b>Case link missing<br><small>{{ counts.linkage_unresolved }} unresolved, {{ counts.display_id_missing }} no case ID read back</small></div>
+</div>
+
+<div class="gw-grid">
+  <div class="gw-panel">
+    <h2>Health checks</h2>
+    <table>
+      {% for name, value in checks.items %}
+      <tr><td>{{ name }}</td>
+        <td class="{% if value == 'ok' or value == 'closed' or value is True %}gw-ok{% else %}gw-bad{% endif %}">{{ value }}</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+
+  <div class="gw-panel">
+    <h2>Mapping</h2>
+    <p><a href="{% url 'primero-admin-mapping' %}">View lookup tables and services &rarr;</a></p>
+    <table>
+      <tr><td>File</td><td>{{ mapping.file }}</td></tr>
+      {% if mapping.ok %}
+      <tr><td>Version</td><td>{{ mapping.version }}</td></tr>
+      <tr><td>Hash</td><td><code>{{ mapping.hash }}</code></td></tr>
+      <tr><td>Active services</td><td>{{ mapping.services|join:", "|default:"none" }}</td></tr>
+      <tr><td>Validation</td><td class="gw-ok">passed</td></tr>
+      {% else %}
+      <tr><td>Validation</td><td class="gw-bad">failed</td></tr>
+      <tr><td colspan="2"><code>{{ mapping.error }}</code></td></tr>
+      {% endif %}
+    </table>
+  </div>
+
+  <div class="gw-panel">
+    <h2>Queue</h2>
+    <table>
+      {% for badge, count in queue.rows %}<tr><td>{{ badge }}</td><td>{{ count }}</td></tr>{% endfor %}
+      <tr><td>Oldest due</td><td>{{ queue.oldest_due|default:"nothing waiting" }}</td></tr>
+    </table>
+    <p><a href="{% url 'admin:primero_operation_changelist' %}">All operations &rarr;</a></p>
+  </div>
+
+  <div class="gw-panel">
+    <h2>Primero connection</h2>
+    <table>
+      <tr><td>Circuit</td><td class="{% if circuit.state == 'open' %}gw-bad{% else %}gw-ok{% endif %}">{{ circuit.state|default:"closed" }}</td></tr>
+      {% if connection %}
+      <tr><td>Last test</td>
+        <td class="{% if connection.ok %}gw-ok{% else %}gw-bad{% endif %}">{% if connection.ok %}succeeded{% else %}failed{% endif %}</td></tr>
+      <tr><td>Result</td><td>{{ connection.detail }}</td></tr>
+      <tr><td>Latency</td><td>{{ connection.latency_ms }} ms</td></tr>
+      {% endif %}
+    </table>
+    <form method="post">{% csrf_token %}<button type="submit" name="action" value="test_connection" class="button">Test connection</button></form>
+  </div>
+
+  <div class="gw-panel gw-wide">
+    <h2>Mapping drift</h2>
+    <p>Compares the mapping with Primero's live forms, option lists and referral recipients.
+      Blocking findings pause sending until a check passes.</p>
+    <table>
+      <tr><td>Result</td><td>
+        {% if not drift %}<span class="gw-bad">not checked yet</span>
+        {% elif drift.ok %}<span class="gw-ok">passed</span>
+        {% else %}<span class="gw-bad">blocked: sending paused</span>{% endif %}</td></tr>
+      {% if drift %}
+      <tr><td>Checked</td><td>{{ drift.checked_at }} against {{ drift.mapping_version }}</td></tr>
+      <tr><td>Checked items</td><td>{% for name, n in drift.counts.items %}{{ name|cut:"_checked" }}: {{ n }}{% if not forloop.last %}, {% endif %}{% endfor %}</td></tr>
+      {% endif %}
+      <tr><td>Schedule</td><td>{% if drift_minutes %}every {{ drift_minutes }} min by the worker{% else %}off{% endif %}{% if drift_job.last_result %} (last run: {{ drift_job.last_result }}){% endif %}</td></tr>
+      {% if drift_error %}<tr><td>This run</td><td class="gw-bad">could not read Primero: {{ drift_error }}</td></tr>{% endif %}
+    </table>
+    {% if drift.errors or drift.warnings %}
+    <table>
+      <thead><tr><th>Severity</th><th>Code</th><th>Where</th><th>Detail</th></tr></thead>
+      {% for f in drift.errors %}<tr><td class="gw-bad">blocking</td><td>{{ f.code }}</td><td><code>{{ f.subject }}</code></td><td>{{ f.detail }}</td></tr>{% endfor %}
+      {% for f in drift.warnings %}<tr><td>warning</td><td>{{ f.code }}</td><td><code>{{ f.subject }}</code></td><td>{{ f.detail }}</td></tr>{% endfor %}
+    </table>
+    {% endif %}
+    <form method="post">{% csrf_token %}<button type="submit" name="action" value="drift" class="button">Run drift check now</button></form>
+  </div>
+
+  <div class="gw-panel">
+    <h2>Workers</h2>
+    <table>
+      {% for row in workers %}
+      <tr><td>{{ row.worker.worker_id }}</td>
+        <td class="{% if row.alive %}gw-ok{% else %}gw-bad{% endif %}">{% if row.alive %}alive{% else %}stale{% endif %}</td>
+        <td>{{ row.worker.last_seen_at|timesince }} ago</td></tr>
+      {% empty %}
+      <tr><td class="gw-bad">No worker has reported.</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+
+  <div class="gw-panel">
+    <h2>Open alerts</h2>
+    <table>
+      {% for alert in open_alerts %}
+      <tr><td>{{ alert.kind }}</td><td>{{ alert.dedup_key }}</td><td>&times;{{ alert.occurrences }}</td></tr>
+      {% empty %}
+      <tr><td class="gw-ok">None</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+
+  <div class="gw-panel">
+    <h2>Settings</h2>
+    <p>Read-only. Secrets show only whether they are set.</p>
+    <table>
+      {% for name, value in settings_rows %}<tr><td>{{ name }}</td><td><code>{{ value }}</code></td></tr>{% endfor %}
+    </table>
+  </div>
+</div>
+{% endblock %}

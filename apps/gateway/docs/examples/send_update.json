@@ -1,0 +1,10 @@
+{
+  "update": {
+    "type": "supplementary_information",
+    "reason": null,
+    "initiated_by": "agent.test01"
+  },
+  "case": {
+    "narrative": "Synthetic follow-up note for testing only."
+  }
+}

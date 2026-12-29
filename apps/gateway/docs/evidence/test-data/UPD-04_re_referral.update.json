@@ -1,0 +1,11 @@
+{
+  "update": {
+    "type": "re_referral",
+    "reason": "Synthetic re-referral reason for testing only.",
+    "initiated_by": "agent.test01",
+    "service_code": "psychosocial_service"
+  },
+  "case": {
+    "narrative": "Synthetic re-referral information for testing only."
+  }
+}
