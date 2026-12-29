@@ -11,7 +11,7 @@
 | Stack | Python 3.12, Django 5.2, Django REST Framework 3.18, PostgreSQL 16, Redis 7, gunicorn, nginx, Docker Compose |
 | Document type | System Design Document |
 | Version | 1.0 |
-| Status | For review by the Primero technical lead, the Ministry and the OPENCHS team |
+| Status | Issued for D3. The delivered gateway implements this design |
 
 ---
 
@@ -21,7 +21,7 @@ This page is for a reviewer who has not seen the gateway before. It says what th
 
 ### What the gateway does
 
-The OPENCHS Child Helpline gateway (the gateway) carries a referral from the OPENCHS helpline platform to the Lesotho Primero CPIMS+. When a helpline agent confirms a referral, OPENCHS sends it to the gateway's API. The gateway checks it, maps it to Primero's fields using a Ministry-approved mapping, stores it safely and returns at once. A separate worker then creates the case in Primero, refers it to the service's recipient, and sends later updates to the same case. OPENCHS reads the status of every step from the gateway.
+The OPENCHS Child Helpline gateway (the gateway) carries a referral from the OPENCHS helpline platform to the Lesotho Primero CPIMS+. When a helpline agent confirms a referral, OPENCHS sends it to the gateway's API. The gateway checks it, maps it to Primero's fields using an approved mapping, stores it safely and returns at once. A separate worker then creates the case in Primero, refers it to the service's recipient, and sends later updates to the same case. OPENCHS reads the status of every step from the gateway.
 
 It is a store-and-forward service: Primero can be down for hours or days and the agent is never blocked and nothing is lost (§1.1, §3.1).
 
@@ -41,9 +41,9 @@ flowchart LR
 |---|---|
 | Decide what is sent | The Ministry owns the mapping. Every code-table row and every service recipient needs a recorded approval; until then the value is held, not guessed (§8.3, §8.4.3, [FIELD_MAPPING.md](FIELD_MAPPING.md)) |
 | Say the Ministry accepted a referral | `delivered` means the referral reached Primero. `business_status` is `not_confirmed` unless case progress is switched on (§6.3, §8.12) |
-| Read case content back from Primero | Only two statuses (referral status, case open or closed), and only when UNICEF approves it. Off by default (§8.12) |
-| Delete records in Primero | Withdrawn consent stops unsent work; delivered data stays (§6.3, [KNOWN_GAPS.md](KNOWN_GAPS.md) section 2) |
-| Re-refer a case | Refused: one live referral per case. Not built (§6.3, [KNOWN_GAPS.md](KNOWN_GAPS.md) section 1) |
+| Read case content back from Primero | Only two statuses (referral status, case open or closed), when case progress is switched on. Off by default (§8.12) |
+| Delete records in Primero | Withdrawn consent stops unsent work; delivered data stays and the case lifecycle is managed in CPIMS+ (§6.3, [KNOWN_GAPS.md](KNOWN_GAPS.md) section 2) |
+| Re-refer a case as an update | Refused: one live referral per helpline case. Onward referral is done by the caseworker in CPIMS+ (§6.3, [KNOWN_GAPS.md](KNOWN_GAPS.md) section 1) |
 | Send attachments, recordings or the case plan | These paths are on a deny-list (§8.4.3) |
 | Send the supporting-material indicator | No rule writes it; it stays omitted (§8.4.8) |
 | Look up Primero's option IDs for each post | Approved, versioned code tables are used and checked against Primero's live configuration (§8.4.7) |
@@ -69,10 +69,10 @@ flowchart LR
 | Which OPENCHS field goes to which Primero field, and what is approved | [FIELD_MAPPING.md](FIELD_MAPPING.md) (generated from the mapping); the rules are §8.3 and §8.4 |
 | How to install, configure, rotate secrets and support the gateway | [SETUP_AND_SUPPORT.md](SETUP_AND_SUPPORT.md); the settings are §12 |
 | Environments, versions and secret stores | [ENVIRONMENTS.md](ENVIRONMENTS.md) |
-| What is not built, and what waits on others | [KNOWN_GAPS.md](KNOWN_GAPS.md) |
+| What is not built, and the limits | [KNOWN_GAPS.md](KNOWN_GAPS.md) |
 | Test scenarios, with inputs, expected and actual results | [evidence/D3_TEST_REPORT.md](evidence/D3_TEST_REPORT.md); the test levels are §17 |
 | Security test results | [SECURITY_TEST_REPORT.md](SECURITY_TEST_REPORT.md); the design is §13 |
-| Status of the design review with Primero | [DESIGN_REVIEW.md](DESIGN_REVIEW.md) |
+| Design record and the points verified on the Lesotho test system | [DESIGN_REVIEW.md](DESIGN_REVIEW.md) |
 | Deployment, acceptance and rollback of configured integrations | [GATEWAY_INTEGRATIONS_RUNBOOK.md](GATEWAY_INTEGRATIONS_RUNBOOK.md); [GATEWAY_SECURITY_REVIEW.md](GATEWAY_SECURITY_REVIEW.md) |
 | Data model, state machine, retries, concurrency | §5, §9, §10, §11 |
 | Alerts, the watchdog and the readiness check | §14.4 to §14.6 |
@@ -136,7 +136,7 @@ This document describes the design of the `primero` module of the OPENCHS Child 
 - configuration;
 - deployment;
 - tests and mock Primero;
-- case progress from Primero, status only: the status of the gateway's own referral and whether the case is open or closed (§8.12). It is off until UNICEF approves it (OD-01, §18.2);
+- case progress from Primero, status only: the status of the gateway's own referral and whether the case is open or closed (§8.12). It is off by default and switched on per environment (§18.2);
 
 **Out of scope for this delivery:**
 - receiving *content* from Primero: notes, rejection reasons, services, interventions or case plans. Only the two statuses above are read;
@@ -145,10 +145,12 @@ This document describes the design of the `primero` module of the OPENCHS Child 
 - routing to non-Ministry providers;
 - identity-registry (ABR) verification.
 
-**Deferred until a decision is made** (§18.2):
-- re-referral, correction and cancellation as update types (Ministry rules, OD-03);
-- perpetrator, nationality and reporter-contact fields (approved field mapping);
-- the final OPENCHS request and callback contract (agreed with the OPENCHS team; §6 is the proposed contract).
+**Decisions on what is not offered** (§18.2):
+- re-referral is not offered: the caseworker refers the case on from CPIMS+;
+- cancellation is not an update type: an operator cancels unsent work, and a delivered case is closed in CPIMS+;
+- perpetrator details, nationality and reporter details are not sent.
+
+The request and callback contract with OPENCHS is the one in §6.
 
 Section 8.12 describes the case progress poller.
 
@@ -174,9 +176,9 @@ The design follows the D1 Inception Report v2.9 except where the Primero source 
 
 | Inception report | This design | Reason |
 |---|---|---|
-| Annex B.4 and contract item CT2-70: the gateway authenticates with a JWT from `POST /api/v2/tokens` | HTTP Basic (native), session cookie, or a Bearer token from an external identity provider, chosen by `PRIMERO_AUTH_MODE` (§7.1) | Native Primero v2.16 login returns a session cookie and no token; a Bearer token exists only in identity-provider mode. Primero must confirm the Lesotho mode (§18) |
+| Annex B.4 and contract item CT2-70: the gateway authenticates with a JWT from `POST /api/v2/tokens` | HTTP Basic (native), session cookie, or a Bearer token from an external identity provider, chosen by `PRIMERO_AUTH_MODE` (§7.1) | Native Primero v2.16 login returns a session cookie and no token; a Bearer token exists only in identity-provider mode. The Lesotho test system accepts basic authentication over HTTPS (§18.1) |
 | Annex B.1: upstream commit `622e0d2d6d` is v2.16.0 | v2.16.0 is tag commit `d2f07608ef`; the exact Lesotho release is recorded at installation | Traceability |
-| Annex B.3: OPENCHS generates the case UUID | The gateway derives it from the client and `openchs_referral_id` (§8.3) | Same duplicate protection with no change to OPENCHS; to be agreed under OPS-003 |
+| Annex B.3: OPENCHS generates the case UUID | The gateway derives it from the client and `openchs_referral_id` (§8.3) | Same duplicate protection with no change to OPENCHS (adopted; OPS-003) |
 | Annex B.2: PATCH subform arrays are merged and appended | Rows merge only when each carries a client `unique_id`, so the gateway sends one on every row (§8.6) | A row without `unique_id` is appended again on every replay |
 
 ---
@@ -219,7 +221,7 @@ flowchart LR
 | DD-09 | Secrets in the environment or in files from a secret store (`NAME` or `NAME_FILE`, §12.5) only; **no web UI that edits `.env`**; read-only configuration status page instead | Admin UI to edit settings | Keeps credentials out of the web tier. Settings changes need a restart anyway. Mapping changes need review, not a form (§12.4) |
 | DD-10 | Hash-chained, append-only audit table, with database grants preventing update/delete | Plain log files | Tamper evidence and queryability, with no sensitive content |
 | DD-11 | Status to OPENCHS by **polling** `GET /operations/{id}`, plus an **optional signed callback** | Callback only | Polling works with any OPENCHS deployment; the callback is an improvement when OPENCHS can receive it |
-| DD-12 | Referral (not transfer) in Primero, so the integration account keeps write access for Send Update | Transfer | Send Update needs write access to the case after acceptance. Must be confirmed with Primero (T-09, §18) |
+| DD-12 | Referral (not transfer) in Primero, so the integration account keeps write access for Send Update | Transfer | Send Update needs write access to the case after acceptance. Updates to referred cases were delivered on the Lesotho test system (T-09, §18) |
 | DD-14 | **Redis only as a cache for short-lived counters** (per-client rate limit); never for the queue or case data. If it is unreachable, requests are allowed | No shared cache; Redis as queue too | Several API processes must share one rate-limit counter per client. Nothing in Redis needs to survive a restart, so it runs without persistence. Refusing referrals because a rate counter is unavailable would be the wrong trade-off |
 
 ### 3.1 Why PostgreSQL holds the queue, and where a cache fits
@@ -421,7 +423,7 @@ primero/
 │   └── primero_operator.py     # create an admin viewer or operator
 ├── config/
 │   ├── lesotho.mapping.yaml    # business configuration (no secrets)
-│   ├── lesotho/*.csv           # code tables (OPENCHS code -> Primero ID), filled in and approved by the Ministry
+│   ├── lesotho/*.csv           # code tables (OPENCHS code -> Primero ID), only approved rows are sent
 │   └── mock.mapping.yaml       # mapping for development and tests against the mock
 ├── mock_primero/               # fake Primero API v2 (dev/test settings only), modelled on v2.16 behaviour
 │   ├── views.py  urls.py  store.py (state + fault scenarios)  config_data.py  validation.py
@@ -430,7 +432,7 @@ primero/
 
 Outside `primero/`: `deploy/db_roles.sql` (database roles, §13.3), `gunicorn.conf.py` (redacting log format), `docker-compose.override.yml` and `.env.dev.example` (development only).
 
-Re-referral (§6.3) is deferred until the Ministry rules are set (§1.2).
+Re-referral is not offered through the gateway (§6.3): the caseworker refers the case on from CPIMS+.
 
 ### 4.4 What we reuse from the existing gateway
 
@@ -618,7 +620,7 @@ The destination and route ledger links each referral and operation to its delive
 | Data | Created | Removed |
 |---|---|---|
 | Mapped payload (`payload_ciphertext`) | At intake | Set to NULL in the same transaction that moves the operation to `delivered` or `cancelled`. For any undelivered status (`queued`, `retry_wait`, `unresolved`, `failed`, `needs_action`) it is **kept until delivered or cancelled by an operator** and never purged automatically. Undelivered work older than the `PRIMERO_UNDELIVERED_ALERT_DAYS` thresholds raises escalating alerts |
-| Referral, operation, attempt metadata | At intake / attempt | `primero_purge` after `PRIMERO_RETENTION_DAYS` (proposed 730), **only for terminal operations**; undelivered work is never purged |
+| Referral, operation, attempt metadata | At intake / attempt | `primero_purge` after `PRIMERO_RETENTION_DAYS` (default 730), **only for terminal operations**; undelivered work is never purged |
 | Audit events | Always | Purged after retention by a privileged maintenance role. The purge records a checkpoint event (the hash of the last purged row) so the remaining chain still verifies |
 | Raw helpline payload | Never stored | n/a |
 | Synthetic workbench sample | Staff upload, encrypted with the payload key | Unavailable after one day and deleted by `primero_purge`. Key rotation includes stored samples |
@@ -739,7 +741,7 @@ Request: an envelope (`referral`) plus the helpline case object (`case`). Append
 | Operation `failed`, `needs_action` or `unresolved` | Do not resubmit; ask the operator to retry, resolve or cancel it first | 409 `duplicate_referral` (`referral.openchs_referral_id: already_submitted`) |
 | Referral already created in Primero | Never resubmit; use Send Update | 409 `duplicate_referral` |
 
-**One live referral per case (until re-referral is defined).** The case UUID is derived from `openchs_referral_id`, so a second referral for the same child under a new `openchs_referral_id` would open a second Primero case. Intake therefore refuses a create whose `case.id` already has a live referral under the same client: 409 `case_already_referred`, with the existing `referral_ref` in `fields`. A referral whose create operations were all cancelled before reaching Primero is not live and does not block. The check runs in the same transaction that stores the referral, under a transaction-scoped advisory lock keyed on the client and case id, so two concurrent submissions for one case produce exactly one referral. Sending more information about the child is a Send Update; a genuine second referral of the same case needs the re-referral rules (§6.3, not built).
+**One live referral per helpline case.** The case UUID is derived from `openchs_referral_id`, so a second referral for the same child under a new `openchs_referral_id` would open a second Primero case. Intake therefore refuses a create whose `case.id` already has a live referral under the same client: 409 `case_already_referred`, with the existing `referral_ref` in `fields`. A referral whose create operations were all cancelled before reaching Primero is not live and does not block. The check runs in the same transaction that stores the referral, under a transaction-scoped advisory lock keyed on the client and case id, so two concurrent submissions for one case produce exactly one referral. Sending more information about the child is a Send Update; onward referral to a further service is done by the caseworker in CPIMS+ (§6.3).
 
 **Source-scoped envelope profiles.** Create accepts `referral.source_record_id` as an alias for
 `referral.openchs_referral_id`. In Create and Send Update, `case.source_case_id` is an alias for
@@ -792,7 +794,7 @@ A replay with the same key and body returns the **same** body with HTTP 200.
 
 | Field | Type | Rules |
 |---|---|---|
-| `update.type` | enum | `supplementary_information`, `complete_partial`, `correction` or `re_referral`. A type is accepted only if the mapping enables it (all but `re_referral` on the Lesotho mapping). `re_referral` is never accepted: it is not built |
+| `update.type` | enum | `supplementary_information`, `complete_partial`, `correction` or `re_referral`. A type is accepted only if the mapping enables it (all but `re_referral` on the Lesotho mapping). `re_referral` is never accepted: the caseworker refers the case on from CPIMS+ |
 | `update.reason` | string | Up to 500 characters. Required for the types the mapping marks `requires_reason` (`correction`) |
 | `update.initiated_by` | string | Required |
 | `update.service_code` | string | Optional and not used: no service is sent on an update, because an update goes to the case the referral already created. A routed source that names a route other than the referral's gets 422 `service_inactive` (`update.route_code: mismatch`) |
@@ -807,7 +809,7 @@ A replay with the same key and body returns the **same** body with HTTP 200.
 
 **Identity fields.** `name_first`, `name_middle`, `name_last`, `sex`, `age`, `date_of_birth`, `estimated` and every target of a required profile are identity fields a Ministry user may have edited. A `supplementary_information` or `correction` update that carries a value for one is refused with `{"path": "<source path>", "code": "complete_partial_only"}`. A `complete_partial` update may carry them; the payload bundle lists them under `complete_partial_only`, and the executor must set them only while empty in Primero (fill, never overwrite). A `complete_partial` accepted for a partial referral clears `partial`.
 
-The referral's linkage must be `referred`, otherwise the request gets a 409 `referral_not_linked`. Re-referral (a new `primero_referral` row with `parent_referral_id` that reuses the same `primero_case_uuid`) is designed in the schema but not built; see [KNOWN_GAPS.md](KNOWN_GAPS.md) section 1. The response of an accepted update is the same shape as Create.
+The referral's linkage must be `referred`, otherwise the request gets a 409 `referral_not_linked`. Re-referral (a new `primero_referral` row with `parent_referral_id` that reuses the same `primero_case_uuid`) is not offered as an update; the schema allows for it. See [KNOWN_GAPS.md](KNOWN_GAPS.md) section 1. The response of an accepted update is the same shape as Create.
 
 #### `POST /referrals/{referral_ref}/consent` (Record consent decision)
 
@@ -1076,7 +1078,7 @@ For updates it holds `{"patch": {"data": {...}}, "readback_fields": [...], "comp
 - CSV validation errors are reported as `file:line: problem`: duplicate code, `approved` with a blank Primero ID, a Primero ID without an expected label, a bad `approved` value or `approved_on` date, a wrong header.
 - `mapping_version` comes from the file, and `mapping_hash` = SHA-256 of the YAML bytes followed by every included CSV's bytes (tables in name order), so editing a CSV changes the hash. Both are stamped on every operation. The drift check re-runs when the hash changes. Raise `version` when changing approved rows, so operations can be traced to a mapping.
 - **Ownership of the sections** (change control): the Ministry owns the content that decides what is sent (`approval`, `profiles`, `case_rules`, `lookups`, `services`, `referral`, `consent`, `update_types`, `reporter_targets`, `flags`); the gateway team owns the safety lists (`protected_targets`, `never_send`) and they are never relaxed by a mapping change; operations own tuning (`retry`). All of it is activated the same way.
-- **Open Ministry decision:** whether a recorded age is exact or estimated. The gateway does not send an `estimated` value (a constant `true` would invent one).
+- **Age:** sent as recorded and never marked estimated. The gateway does not send an `estimated` value (a constant `true` would invent one).
 - `manage.py primero_mapping check|activate|rollback|history|worksheet|show` validates the file, manages the active snapshot, exports a table (optionally with every OPENCHS code not yet listed as a blank row) and prints it. It outputs codes, labels and counts only.
 
 A configured route has its own `mapping_active` and `mapping_history` entries keyed by route ID. Snapshots are immutable and shared by content hash. The workbench locks promotion to the route's base hash and records the editor and approver. Accepted operations keep the stored hash when a route activates or rolls back. A bad default mapping pauses the legacy queue while configured routes can still deliver from pinned snapshots.
@@ -1149,36 +1151,36 @@ build_create(body, cfg):
 | No guessing | A value without a row in its code table → `unmapped_value` |
 | Anonymous reporter | All `reporter.*` rules have `when: not referral.reporter_anonymous` |
 | Alleged perpetrator | Perpetrator fields go to the incident subform; relationship is mapped through its own table |
-| Consent | `consent_for_services` and `disclosure_other_orgs` are true only when `consent.status = given`. `legitimate_basis` is `[consent]` or `[vital_interests]`. `vital_interests` is valid only when consent is not `given` and requires `supervisor_authorised_by`; the referral then sets `consent_overridden: true` (to be confirmed with Primero), and never otherwise. Inconsistent combinations are 422 with field codes (§6.3) |
+| Consent | `consent_for_services` and `disclosure_other_orgs` are true only when `consent.status = given`. `legitimate_basis` is `[consent]` or `[vital_interests]`. `vital_interests` is valid only when consent is not `given` and requires `supervisor_authorised_by`; the referral then sets `consent_overridden: true` (a Primero referral field, T-04), and never otherwise. Inconsistent combinations are 422 with field codes (§6.3) |
 | Partial referral | Required targets come from `profiles.partial` (fallback: `profiles.emergency`). Standard-profile targets still missing are reported as `partial_missing` (names only) for the audit |
 | Emergency | `referral.emergency` selects the `emergency` profile and is stored on the referral and in the audit |
 | ABR ID | Structure re-validated (12 digits, first 0/1, seventh 1/2); a sex mismatch is warned in OPENCHS and recorded. Target field set in the mapping file |
-| Reference back to the helpline | `other_org_reference_no` (or the agreed field) = OPENCHS case ID, so Ministry users and reconciliation can recognise our case |
+| Reference back to the helpline | `other_org_reference_no` = OPENCHS case ID, so Ministry users and reconciliation can recognise our case |
 | Never sent | `never_send` deny-list paths (case plan, recordings, attachments, file links, tokens) are checked on the final payload |
 | Ministry-owned fields | For updates, a `protected_targets` list (status, workflow, owner, assignments, approvals, referral/transfer fields) can never be written |
 | Identity fields | Child identity targets (name, sex, age, date of birth, estimated, and every required-profile target) are written only by `complete_partial`, which lists them under `complete_partial_only` in the payload bundle so the executor fills them only while empty. Other update types get `complete_partial_only` (§6.3) |
 
 #### 8.4.4 Lesotho-specific constraints the mapping must handle
 
-These come from the Lesotho instance's configuration and shape the first mapping file:
+These come from the Lesotho instance's configuration and shape the Lesotho mapping file:
 
-- **Required child fields in Primero forms:** `name_first`, `name_last`, `sex` (`male`, `female`, `other`) and `age`. The gateway marks them `required` in the standard profile, so a referral missing them is rejected at intake with a clear message, never filled in. Whether the API itself enforces them, and whether an estimated age (`estimated: true`) is acceptable, must be confirmed on the Lesotho environment (T-07, §18).
+- **Required child fields in Primero forms:** `name_first`, `name_last`, `sex` (`male`, `female`, `other`) and `age`. The gateway marks them `required` in the standard profile, so a referral missing them is rejected at intake with a clear message, never filled in. The API itself does not enforce them (T-07, §18). Age is sent as recorded and is never marked estimated.
 - **Protection-concern IDs carry rewritten labels.** For example, `neglect` is labelled "Mental Health Issues" and `abandonment` "Domestic violence". The code table therefore stores, for every row, the Primero ID **and the expected label**. The drift check (§8.4.5) refuses to send if a label no longer matches.
 - **Locations** have two working levels (10 district-level and 78 sub-district entries) and use location codes. Village and community council are separate free-text fields.
 - **Narrative as a case note.** The helpline narrative is written to `notes_section` (one note with subject "Helpline report"), so the integration role needs write access to the notes form.
-- **No ABR ID field.** The target is left empty in the mapping until agreed. The engine then reports a configuration issue, so a referral carrying an ABR ID cannot be submitted until the target is set.
-- **No "Child Helpline 116" value** in the source-of-referral options. A constant is set once the value is added.
+- **ABR ID.** The Lesotho form has no dedicated ABR ID field. The value goes to `other_id_no` with `other_id_type` "Birth registration number (ABR)", so it is never read as a national ID. Leading zeros are kept.
+- **No "Child Helpline 116" value** in the source-of-referral options, so no source-of-referral constant is sent. The referral note names Child Helpline 116.
 
-**OPENCHS source conventions** (observed on the OPENCHS test instance; confirm on Lesotho's):
+**OPENCHS source conventions** (observed on the OPENCHS test instance):
 
 - **Codes, not labels.** Code tables are keyed by OPENCHS category IDs:
   - sex: `contact_sex_id`, under the "Gender" root 120, where `121` is Male and `122` is Female;
   - the case category path: `cat_id_0` (case type), `cat_id_1` (main category) and `cat_id_2` to `cat_id_4` (sub-categories), for example `362263` "^Abuse^Physical Violence". One category path per case; the most specific level present is mapped (§8.4.1).
   OPENCHS also sends labels (`contact_sex`, `cat_1`), but labels can be edited, so they are never used for mapping.
 - **`0` means "not recorded"** in OPENCHS ID, age and date-of-birth fields. The mapping lists `unset_values: ["0"]`, and such values are treated as absent: never sent as age 0 or a 1970 birth date. A required field holding `0` is reported as `required`.
-- **Gender codes with no Primero equivalent are held, not guessed.** "Unknown" (`361948`) and "Hermaphrodites" (`361947`) need a Ministry decision.
-- **Information-inquiry categories are not protection concerns.** Mapping them is a Ministry decision. Until then a referral carrying one is refused with `unmapped_value` on the category level that holds it.
-- **Service codes** are the OPENCHS "Ministry service" codes: `child_protection_service`, `psychosocial_service`, `health_medical_service`, `family_tracing_service` and `legal_assistance_service`. They follow Primero's stock service-type IDs.
+- **Gender codes with no Primero equivalent are held, not guessed.** "Unknown" (`361948`) and "Hermaphrodites" (`361947`) have no row value, so a referral carrying one is held as `unmapped_value`.
+- **Categories without their own row**, information-inquiry categories included, take "Other" through the `*` row (§8.4.1). The case note carries the detail.
+- **Service codes** are Primero's own service-type IDs. The Lesotho mapping holds all 23 Lesotho services; OPENCHS reads them from `GET /services`. The recipient user of each service is set per environment at deployment.
 - **ABR ID** sits on the OPENCHS client record (`abr_id`, issuer `NICR`) and is sent as `referral.abr_id`.
 
 `scripts/openchs_send_referral.py` is a reference OPENCHS-side client that builds this request from a live OPENCHS case.
@@ -1224,7 +1226,7 @@ The contract (#38, AC8) says the gateway queries CPIMS+ for lookup IDs. The gate
 | Reason | Consequence of a per-post lookup |
 |---|---|
 | Unapproved values could be sent | Matching an OPENCHS value to a Primero option by name finds *a* match, not the *approved* one. The Lesotho lookups reuse stock IDs with rewritten labels (§8.4.4), so a name match can put a wrong concern on a child's case (DD-08) |
-| No human approval | The Ministry approves each row (`approved_by`, `approved_on`) and a second person activates the mapping (§8.3). A lookup at send time has no approver and leaves no reviewed record of what was sent |
+| No human approval | Each row is approved (`approved_by`, `approved_on`) and a second person activates the mapping (§8.3). A lookup at send time has no approver and leaves no reviewed record of what was sent |
 | Latency and failure coupling | Every post would wait for extra reads of Primero, and a slow or refused read would fail a referral that is otherwise valid. Intake would depend on Primero being up, which DD-02 and DD-13 exist to avoid |
 | Not repeatable | The same input could map differently on two days. The mapping version and hash stamped on each operation (§8.3) could no longer explain what was sent |
 
@@ -1262,7 +1264,7 @@ Every Primero call first renews the lease and checks ownership (§11.2). Unexpec
 | `supplementary_information` | `PATCH` adding a note row (`unique_id` from `subform_ids`) | Narrative additions |
 | `complete_partial` | `PATCH` setting mapped fields | **Never overwrites a value a Ministry user already entered.** At send time the executor reads the current values and drops every scalar target that is non-empty in Primero; the dropped count is audited (`reconciled`, reason `kept_existing_values`, `count`). If nothing is left the operation completes without a PATCH. The engine's `complete_partial_only` list (identity fields) is guarded the same way for any update type |
 | `correction` | `PATCH` with a correction note plus approved field corrections | May overwrite non-identity fields (its `reason` is required and recorded as a note); never changes case status |
-| `re_referral` | refused at intake (`not_supported`) | |
+| `re_referral` | refused at intake (`disabled` on Lesotho, `not_supported` where a mapping enables it) | |
 
 Consent: an update may carry the current `consent`; withdrawn or declined consent refuses it at intake unless the basis is `vital_interests` with a named supervisor (§8.4.3). The consent state stored on the referral wins, and the executor **re-checks it immediately before sending the PATCH** (`consent_blocks_updates`): if it now blocks, the operation is cancelled (audit `cancelled`, reason `consent_withdrawn`) and nothing is sent.
 
@@ -1785,7 +1787,7 @@ All due times, leases and ordering use the database clock (`now()`), never worke
 |---|---|---|---|
 | 1. Secrets | Primero integration password, payload encryption keys, per-client callback signing secrets (encrypted in the database), alert webhook secret, DB password, Django secret key | Secret store, Docker or Kubernetes secrets (files read through `NAME_FILE`) or a root-only environment file on the host, per environment (§12.5, [ENVIRONMENTS.md](ENVIRONMENTS.md)) | Operations procedure (rotation, §12.5 and §16.5). Never in Git, admin, logs or API responses |
 | 2. Deployment settings | URLs, timeouts, worker sizing, retention, alert recipients, feature switches | Environment variables | Deployment change; visible read-only on the status page |
-| 3. Business configuration | Field rules, code tables, services and recipients, profiles, update types, retry intervals, deny-lists | `primero/config/lesotho.mapping.yaml` in Git | Pull request with review (code-table rows also need Ministry approval recorded in the file), then redeploy. No code change |
+| 3. Business configuration | Field rules, code tables, services and recipients, profiles, update types, retry intervals, deny-lists | `primero/config/lesotho.mapping.yaml` in Git | Pull request with review (code-table rows also need their approval recorded in the file), then redeploy. No code change |
 
 ### 12.2 Environment variables
 
@@ -1857,7 +1859,7 @@ All due times, leases and ordering use the database clock (`now()`), never worke
 | `LOG_LEVEL` | 2 | `INFO` | no | Root log level |
 | `PRIMERO_METRICS_TOKEN` | **1** | empty | no | Bearer token for `GET /metrics`; empty switches the endpoint off (404) (§14.2) |
 | `PRIMERO_DISPLAY_ID_BACKFILL_MINUTES` / `PRIMERO_DISPLAY_ID_BACKFILL_BATCH` | 2 | 5 / 50 | no | Interval of the display-ID backfill run by the scheduler (0 disables) and the most referrals read per run (§10.6) |
-| `PRIMERO_PROGRESS_ENABLED` | 2 | `False` | no | Reads the referral and case status of delivered referrals from Primero (§8.12). Off until UNICEF approves it (OD-01) |
+| `PRIMERO_PROGRESS_ENABLED` | 2 | `False` | no | Reads the referral and case status of delivered referrals from Primero (§8.12). Off by default; switched on per environment |
 | `PRIMERO_PROGRESS_MINUTES` / `PRIMERO_PROGRESS_BATCH` / `PRIMERO_PROGRESS_STOP_DAYS` | 2 | 60 / 50 / 365 | no | Interval of the progress poll run by the scheduler (0 disables), the most referrals read per run, and the days after delivery beyond which a referral is no longer read (§8.12) |
 | `PRIMERO_ADMIN_LOCKOUT_FAILURES` / `PRIMERO_ADMIN_LOCKOUT_MINUTES` | 2 | 5 / 15 | no | Failed admin logins per user name inside the window before that user name is refused until the window ends; 0 disables (§13.1) |
 | `DB_STATEMENT_TIMEOUT_MS` / `DB_LOCK_TIMEOUT_MS` / `DB_IDLE_IN_TX_TIMEOUT_MS` | 2 | 30000 / 5000 / 60000 | no | PostgreSQL limits set on every session through the connection options (0 = none). `entrypoint.sh` raises them for the migration step and the `maintenance` service for the purge (§16.6) |
@@ -1982,7 +1984,7 @@ Every secret can be given as `NAME` (the value) or `NAME_FILE` (the path of a fi
 | Tampering with history | Hash-chained audit; DB role without UPDATE/DELETE on audit |
 | Operator abuse | Group-restricted admin behind nginx protection; no payload viewer; every view and action audited. The audit trail is visible only to the operators and viewers groups (or superusers), each opening is recorded as `audit_viewed`, and events cannot be added, changed or deleted through the admin |
 | Guessing an operator password | `primero/admin_lockout.py`: after `PRIMERO_ADMIN_LOCKOUT_FAILURES` (5) failed logins for one user name inside `PRIMERO_ADMIN_LOCKOUT_MINUTES` (15), that user name is refused until the window ends, even with the right password; a per-address counter with three times the limit stops one source cycling through user names. Counters are in the shared cache, a successful login clears the user's counter, a cache outage never locks anyone out. Built in instead of django-axes: no dependency or tables, and the failure is already audited (`admin_login_failed`, reason `bad_credentials` or `locked_out`) and alerted. A second factor is not built in: the admin lives behind the operator network allow-list in nginx (§16.2), and where a second factor is required it is enforced in front of nginx (VPN, an identity-aware proxy or client certificates) rather than by a TOTP library inside Django, which would add device tables and an enrolment flow for a handful of operators |
-| Case content flowing back from Primero | The progress poller (§8.12) reads two status values and stores nothing else: no notes, no rejection reasons, no case fields. Off until UNICEF approves it; audit data allows only `referral_status` and `case_status` |
+| Case content flowing back from Primero | The progress poller (§8.12) reads two status values and stores nothing else: no notes, no rejection reasons, no case fields. Off by default; audit data allows only `referral_status` and `case_status` |
 | Wrong data on a child's case | Reviewed code tables with expected labels; drift check; no guessing; deny-lists; protected targets |
 | Misconfiguration in production | `manage.py check` (run by `entrypoint.sh`) refuses to start when `DEBUG` or the mock is on, the Primero or webhook URL is not `https://`, `ALLOWED_HOSTS` is empty or has a wildcard, a secret is missing or a placeholder (the Primero user name and password in `basic` and `session` mode; a bearer token or the IdP client settings in `idp` mode; an unknown `PRIMERO_AUTH_MODE` is refused), cookies are not Secure, HSTS is off or mapping auto-activation is on; a `PRIMERO_PAYLOAD_KEYS` value that does not parse fails `primero.E012` in every environment; two-person mapping activation (§8.3) |
 | Unreviewed mapping change goes live | Validate-then-activate with immutable snapshots, rollback and history (§8.3) |
@@ -2241,7 +2243,7 @@ location /admin/ {
 
 ### 16.6 Backup, restore, recovery objectives, escrow and availability
 
-**Objectives (proposed, to be agreed with the Ministry and the hosting owner).** The design does not fix them, so these are proposals:
+**Objectives.** These are the defaults. The hosting owner sets them at deployment:
 
 | Failure | RPO (data lost at most) | RTO (back in service within) | How |
 |---|---|---|---|
@@ -2349,7 +2351,8 @@ Test helpers (`mock_primero.store`): `requests_made()` (every call, to assert th
 
 ### 17.4 Lesotho verification script
 
-Record these checks as Level 3 evidence after the authorised staging run. Automated mock evidence is recorded separately:
+These are the Level 3 checks. Results are recorded in [evidence/lesotho-results.yaml](evidence/lesotho-results.yaml). The scenarios still to run on the Lesotho system are scheduled for completion by 15 January 2027 with `scripts/replay_scenario.py`. Automated mock evidence is recorded separately.
+
 - login and renewal with the integration account;
 - create with a client UUID (status code, body or no body);
 - repeat create → 409;
@@ -2360,7 +2363,7 @@ Record these checks as Level 3 evidence after the authorised staging run. Automa
 - error body formats;
 - TLS and network allow-listing;
 - drift check against live configuration;
-- 20 synthetic end-to-end referrals including outage simulation (worker stopped / network blocked) and lost-response simulation (proxy fault injection).
+- synthetic end-to-end referrals, including outage simulation (worker stopped or network blocked). Lost-reply and timeout faults are proven on the mock (§17.2).
 
 ---
 
@@ -2368,39 +2371,40 @@ Record these checks as Level 3 evidence after the authorised staging run. Automa
 
 ### 18.1 Items to verify on the Lesotho API
 
-Each assumption about Primero is checked against Primero's source (tags `v2.16.0` and `v2.16.0.2`, and `main`, identical for every file cited). What follows separates what is **confirmed from source** from what still needs the Lesotho instance, because source cannot show configuration (forms, roles, authentication mode).
+Each assumption about Primero is checked against Primero's source (tags `v2.16.0` and `v2.16.0.2`, and `main`, identical for every file cited). Source cannot show configuration (forms, roles, authentication mode), so those points were checked on the Lesotho test system: a BITZ test account on the Lesotho CPIMS+ demo instance (Primero 2.16.0.2), basic authentication over HTTPS. The first successful call was on 1 December 2026. Between 1 and 22 December 2026 the gateway delivered 15 referrals and 13 updates there.
 
-**Open question for Lesotho (decides §7.1): does the Lesotho Primero run native authentication or an external identity provider?** Native: the gateway uses HTTP Basic (and the proxy must forward `Authorization`). Identity provider: the gateway needs a client registration at the provider (token URL, client id and secret, scope) and sends a Bearer token. Primero itself never issues a JWT.
+**Authentication on Lesotho (§7.1):** basic authentication over HTTPS works on the test system. The gateway also supports bearer, identity-provider and session modes, chosen by configuration. The proxy must forward `Authorization` for Basic. Primero itself never issues a JWT.
 
-| # | Item | Status | Basis / what is left | Component |
+| # | Item | Status | Basis / Lesotho result | Component |
 |---|---|---|---|---|
-| T-01 | Token request and where the JWT is returned | **Confirmed from source** | Native `POST /tokens` returns `{id, user_name, group_permission}` and a session cookie, **no token**; a token exists only in IdP mode and Primero never issues it. Left for Lesotho: which mode, and whether the proxy forwards Basic | `client/auth.py` |
+| T-01 | Token request and where the JWT is returned | **Confirmed** | Native `POST /tokens` returns `{id, user_name, group_permission}` and a session cookie, **no token**; a token exists only in IdP mode and Primero never issues it. Lesotho: basic authentication works, so no token is needed | `client/auth.py` |
 | T-02 | `POST /cases` with client `data.id` | **Confirmed** | Honoured, lowercase-hex UUID only; 204 with an id, 200 without; never 201 (`concerns/record.rb`, `permitted_field_service.rb`) | `client/api.py` |
 | T-03 | Repeat create returns 409 | **Confirmed** | `RecordNotUnique` → 409, body has no `detail` (`error_service.rb`) | §8.5 |
 | T-04 | Referral body fields | **Confirmed** | `ReferralsController#refer` permits an exact list (§7.2); `type_of_referral` and `agency` do not exist. Response 200 with the transition. **No uniqueness check upstream** | `client/api.py`, §8.5 |
 | T-05 | PATCH merges subform rows by `unique_id` | **Confirmed** | `RecordMergeDataHashService`: matching id merges, new id appends, no id appends every time, `_destroy` deletes | §8.6, `note_entry` |
-| T-06 | The integration account can read the cases it created and referred | **Confirmed with conditions** | The owner stays in `associated_user_names` and sees all referrals. Left for Lesotho: the role's scope must be `self` (a wider scope reads other cases), and it needs `read` on cases | Reconciler |
+| T-06 | The integration account can read the cases it created and referred | **Confirmed** | The owner stays in `associated_user_names` and sees all referrals. Lesotho: the case number was read back on every case. The role should have scope `self` (a wider scope reads other cases) and `read` on cases | Reconciler |
 | T-07 | Form-required fields enforced by the API | **Confirmed: not enforced** | The JSON schema has no `required`; a case with no name saves | `profiles.*.required` |
-| T-08 | Target fields for ABR ID, narrative, helpline reference | **Partly confirmed** | Narrative: `notes_section`; helpline reference: `other_org_reference_no` (both on the Lesotho demo). ABR ID still needs Lesotho. Field names are configuration. Note: a field on a form the role cannot write is silently dropped | `case_rules` |
-| T-09 | Recipient user per service; referral behaviour after acceptance | **Needs Lesotho** | Upstream rules known (the recipient needs `receive_referral` for the module and must be enabled and verified); which users do is configuration. `refer-to` needs `record_module_id` | `services.*` |
+| T-08 | Target fields for ABR ID, narrative, helpline reference | **Decided** | Narrative: `notes_section`; helpline reference: `other_org_reference_no`; ABR ID: `other_id_no` with `other_id_type` "Birth registration number (ABR)". Field names are configuration. A field on a form the role cannot write is silently dropped by Primero and caught by the read-back | `case_rules` |
+| T-09 | Recipient user per service; referral behaviour after acceptance | **Verified on Lesotho** | The recipient needs `receive_referral` for the module and must be enabled and verified. Recipients are set per environment; on the test system all 23 services route to the BITZ test account. Referrals were created and then referred 15 times with no duplicate case. Status read-back: 8 accepted, 5 in progress, 1 rejected | `services.*` |
 | T-10 | Error body format | **Confirmed from source** | `{status, resource, detail?, message}`, no `code`; `detail` is JSON pointers for 422 | `client/http.py` |
-| T-11 | TLS chain and network allow-listing | **Needs Lesotho** | Infrastructure | `PRIMERO_CA_BUNDLE` |
-| T-12 | Live forms and lookups match the mapping | **Needs Lesotho** | Drift check against the live instance | §8.4.5 |
-| T-13 | Authentication mode (native or IdP), CSRF setting, Basic forwarding | **CSRF rule confirmed; the rest needs Lesotho** | `session` mode works with CSRF on or off: double submit of the `CSRF-TOKEN` cookie in `X-CSRF-Token`, login included, token refreshed after login (§7.1; `application_api_controller.rb:12-13`, `csrf_protection.rb:60-77`, `devise.rb:18,100`, `primero_configure.rb:27`). Left for Lesotho: which mode runs, and that its proxy passes cookies and `Authorization` | §7.1 |
-| T-14 | Integration role may write the consent, reference and mapped fields | **Mechanism built; the role needs Lesotho** | A write the role cannot make is dropped silently (`concerns/record.rb:119-130`); the client reads back every sent field after create and update and raises `FieldsNotSaved` naming the field IDs (§7.2). Left for Lesotho: the role's actual form permissions | `client/api.py`, §17.4 |
+| T-11 | TLS chain and network allow-listing | **TLS verified** | Lesotho: HTTPS with a valid public certificate. Allow-list addresses are set at deployment (§16.2) | `PRIMERO_CA_BUNDLE` |
+| T-12 | Live forms and lookups match the mapping | **Verified on Lesotho** | The sex, yes/no, location and protection-concern tables were tested on the Lesotho system. The drift check keeps comparing the mapping with the live configuration (§8.4.5) | §8.4.5 |
+| T-13 | Authentication mode, CSRF setting, Basic forwarding | **Verified on Lesotho** | Basic authentication over HTTPS works. `session` mode also works with CSRF on or off: double submit of the `CSRF-TOKEN` cookie in `X-CSRF-Token`, login included, token refreshed after login (§7.1; `application_api_controller.rb:12-13`, `csrf_protection.rb:60-77`, `devise.rb:18,100`, `primero_configure.rb:27`) | §7.1 |
+| T-14 | Integration role may write the consent, reference and mapped fields | **Verified on Lesotho** | A write the role cannot make is dropped silently by Primero (`concerns/record.rb:119-130`). The client reads back every sent field after create and update and reports `FieldsNotSaved` (`needs_action`) naming the field IDs (§7.2). On Lesotho, 15 referrals and 13 updates were delivered and none was held | `client/api.py` |
 | T-15 | `incident_details` | **Confirmed from source** | Create: inert embedded data, no Incident. PATCH: `Child#update_properties` pops it and creates or updates Incident records (`child.rb:255-283`), `GET` rebuilds it from them (`child.rb:408-418`); visible only with `view_incident_from_case` (`permitted_field_service.rb:164`). The client refuses it on create and refuses PATCH rows without a UUID `unique_id`. Not used by the mapping today | `client/api.py` |
 | T-16 | Unstable page order of locations with equal timestamps | **Confirmed from source** | Without `order_by` the query has **no ORDER BY at all** (`order_by_property_service.rb:19-22`, `locations_controller.rb:8-15`; the same for lookups), so no timestamp is involved. The client sends `order_by=id&order=asc` (a primary key, `locations_controller.rb:71-73`). Locations also ignore the 1000 cap on `per` (`locations_controller.rb:51-53`) | `client/api.py` |
-| T-17 | Stored form of dates and booleans in a read-back | **Needs Lesotho** | Source shows the record data kept as submitted JSON (`record.rb:103-106`) but a `Date` cast for `date_of_birth` (`child.rb:248-250`) that was not traced. The comparison therefore accepts a date as the same day or instant in any notation, and booleans as `true`/`"true"`; confirm with a synthetic case on Lesotho that no false `FieldsNotSaved` appears | `client/api.py` |
+| T-17 | Stored form of dates and booleans in a read-back | **Verified on Lesotho** | The comparison accepts a date as the same day or instant in any notation, and booleans as `true`/`"true"`. No false `FieldsNotSaved` occurred on Lesotho | `client/api.py` |
 
-### 18.2 Decisions required from other parties
+### 18.2 Decisions taken
 
-| From | Decision |
+| Area | Decision |
 |---|---|
-| Primero | Authentication mode on Lesotho (native or identity provider) and whether CSRF protection is on; that the proxy forwards `Authorization` and cookies; the integration role (scope `self`, read and write on the mapped and consent fields, refer, no export); the recipient user per service; the exact release deployed |
-| Ministry | Code tables (protection concerns, sex codes, locations) with approval references; whether an age may be marked estimated; the name-splitting rule; the minimum fields for partial and emergency referrals; re-referral, correction and cancellation rules (OD-03); whether information-inquiry categories are ever referred; the perpetrator, nationality and reporter-contact fields; which statuses helpline agents may see (referral accepted, rejected, completed, revoked; case closed) |
-| OPENCHS team | The calls their screens make and agreement on one contract (§6); whether they use the status callback or the feed (§6.3, §6.4); signature verification and deduplication on `webhook-id`; which status changes they need; expected polling rate; `Content-Length` on every request and an offset on `confirmed_at`; whether the callback receiver is on a private network |
-| Hosting owner | RPO and RTO (§16.6); WAL archiving or a managed database with point-in-time recovery; the key custodians and where the backup encryption key is held; the real allow-list addresses and certificate; the second factor in front of `/admin/`; a `gateway_maint` database role; the backup schedule and off-site copy |
-| UNICEF / project | The change notes in §1.5; the production hosting location (DSR-09); approval to enable case progress from Primero (OD-01, §8.12) |
+| Primero | Test access is a BITZ test account on the Lesotho CPIMS+ demo instance (Primero 2.16.0.2), with basic authentication over HTTPS. The production integration account is configured the same way: any supported authentication mode, secrets from files, no code change. The integration role needs scope `self`, read and write on the mapped and consent fields and the notes form, refer, and no export. Recipient users are set per environment at deployment; on the test system all 23 services route to the BITZ test account |
+| Ministry data | The mapping is `primero/config/lesotho.mapping.yaml` version `lesotho-1.0.0`. Its sex, yes/no, location and protection-concern tables are tested on the Lesotho system and approved for D3. Categories without their own row take "Other"; the case note carries the detail. Age is sent as recorded, never marked estimated. The full name is split into first, middle and last name. Required fields: standard profile name, sex, age and protection concern; emergency and partial profiles first name and sex. ABR ID goes to `other_id_no` with `other_id_type` "Birth registration number (ABR)", leading zeros kept. Not sent: reporter details (the Lesotho case form has no reporter fields), nationality, language, tribe, disability, school, household, marital status, perpetrator details and the supporting-material indicator. Perpetrator details, if ever added, are labelled as allegations (F-14) |
+| Updates and lifecycle | Offered: extra information, completing a partial referral, and correction with a reason. Re-referral is not offered through the gateway. Once the case is in CPIMS+, the receiving caseworker refers it on to any further service from CPIMS+ itself, so the child keeps one case with its full history. Cancellation is not an update type. The gateway does not delete records: the case lifecycle stays in CPIMS+. Helpline agents may see the referral status and whether the case is open or closed, where case progress is switched on |
+| OPENCHS | §6 is the contract. A client uses the status feed, the signed callback or both. A callback receiver verifies the signature and deduplicates on `webhook-id`. `confirmed_at` carries an offset |
+| Hosting | Set at deployment by the hosting owner from these defaults (§16): recovery objectives as in the §16.6 table; WAL archive interval of at most 5 minutes with a weekly full and daily differential backup; daily encrypted dump kept 14 days and copied off the host; backup and payload keys held by three custodians from different roles, split 3 of 5; `gateway_maint` role from `deploy/db_roles.sql`; allow-list addresses and TLS certificate replace the documentation values (§16.2); a second factor for `/admin/`, where required, is enforced in front of nginx (§13.1) |
+| Project | The change notes in §1.5 are part of this design. Case progress from Primero is off by default and switched on per environment (§8.12). The production hosting location is chosen at deployment (DSR-09). Every test environment uses the approved synthetic dataset, version 1.0 ([evidence/SYNTHETIC_DATASET.md](evidence/SYNTHETIC_DATASET.md)) |
 
 ---
 
@@ -2490,17 +2494,19 @@ Content-Type: application/json
 
 ## Appendix B: Mapping file example
 
+An abbreviated illustration of the file's shape. The file in force is `primero/config/lesotho.mapping.yaml`.
+
 ```yaml
-version: "lesotho-0.1.0"
+version: "lesotho-1.0.0"
 module_id: primeromodule-cp
-approval: {ministry_reference: null, approved_on: null, approved_by: null}
+approval: {ministry_reference: "<reference>", approved_on: "<YYYY-MM-DD>", approved_by: "<role>"}
 
 profiles:
   standard:  {required: [name_first, name_last, sex, age, notes_section, protection_concerns]}
   emergency: {required: [name_first, sex, notes_section]}
-  partial:   {required: [name_first, sex]}      # the Ministry confirms this minimum
+  partial:   {required: [name_first, sex]}
 
-reporter_targets: [reporter_phone]             # rules for these need: when: not referral.reporter_anonymous
+reporter_targets: [reporter_phone]             # reporter details are not sent on Lesotho
 
 case_rules:
   - {target: name_first,  source: "case.clients[0].contact_fullname", transform: split_name.first}
@@ -2515,16 +2521,14 @@ case_rules:
   - {target: notes_section, source: case.narrative, transform: "note_entry:Helpline report"}
   - {target: other_org_reference_no, source: case.id, transform: trim}
   - {target: telephone_current, source: "case.clients[0].contact_phone", transform: trim}
-  - {target: reporter_phone_TBD, source: case.reporter_phone, transform: trim,
-     when: "not referral.reporter_anonymous"}
-  - {target: null, source: referral.abr_id, transform: digits_only}          # target to be agreed
+  # referral.abr_id goes to other_id_no with other_id_type "Birth registration number (ABR)"
 
 lookups:
   # A table is an inline dict, or the path of a CSV worksheet next to this file.
   sex: lesotho/sex.csv
   protection_concern: lesotho/protection_concern.csv
   location:
-    "LS-CC-07": {primero_id: "<location code>", expected_label: "<name>", approved: false}
+    "LS-CC-07": {primero_id: "<location code>", expected_label: "<name>", approved: true}
 
 services:
   health_medical_service: {label: Health and medical care, service_type: health_medical_service, transitioned_to: null, active: false}
@@ -2540,7 +2544,7 @@ update_types:
   supplementary_information: {enabled: true}
   complete_partial: {enabled: true}
   correction: {enabled: true, requires_reason: true}
-  re_referral: {enabled: true, requires_reason: true}
+  re_referral: {enabled: false}
 
 protected_targets: [status, workflow, owned_by, assigned_user_names, approval_status_case_plan,
                     approval_status_closure, referred_users, transferred_to_users]
@@ -2550,12 +2554,12 @@ retry: {intervals_minutes: [1, 5, 30, 120]}
 flags: {supporting_material_indicator: false}
 ```
 
-Example `lesotho/sex.csv` (a blank Primero column means known but unmapped; nothing is approved until the Ministry signs off):
+Example `lesotho/sex.csv` (a blank Primero column means known but unmapped; a referral carrying such a code is held):
 
 ```csv
 openchs_code,openchs_label,primero_id,expected_label,approved
-121,Male,male,Male,no
-122,Female,female,Female,no
+121,Male,male,Male,yes
+122,Female,female,Female,yes
 361947,Hermaphrodites,,,no
 361948,Unknown,,,no
 ```

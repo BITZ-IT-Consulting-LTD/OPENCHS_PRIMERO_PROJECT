@@ -318,7 +318,7 @@ Request fields:
 | `supplementary_information` | yes | New information after the referral | The narrative goes in as a new case note |
 | `complete_partial` | yes | Fill in a referral sent as `partial: true` | Fills only fields that are still empty in Primero, so a value a Ministry user entered meanwhile is kept. Identity fields (name, sex, age, date of birth) may be sent only with this type |
 | `correction` | yes | Correct a field sent earlier | `reason` is required and is added as a "Correction" note |
-| `re_referral` | no | Refer the case to another service | **Not built** (see [KNOWN_GAPS.md](KNOWN_GAPS.md)). Always refused with 422: `update.type: disabled` on the Lesotho mapping, `update.type: not_supported` where a mapping enables it (the mock mapping, used for the sample below) |
+| `re_referral` | no | Not offered as an update | Once the case is in CPIMS+, the caseworker refers it on to any further service from CPIMS+. One live referral is accepted per helpline case (see [KNOWN_GAPS.md](KNOWN_GAPS.md) section 1). The type is always refused with 422: `update.type: disabled` on the Lesotho mapping, `update.type: not_supported` where a mapping enables it (the mock mapping, used for the sample below) |
 
 Re-referral is refused like this on the mock mapping:
 

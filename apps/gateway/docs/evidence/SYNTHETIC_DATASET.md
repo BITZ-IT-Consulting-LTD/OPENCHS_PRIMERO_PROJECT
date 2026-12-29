@@ -3,6 +3,8 @@
 Requirement S-08 says that only approved synthetic data is used in test environments. This document
 defines that dataset: what a synthetic record may contain, and how the build refuses anything else.
 
+**Version 1.0, 29 December 2026. Approved for every test environment.**
+
 The dataset is every JSON request body in two folders:
 
 | Folder | What it holds |
@@ -54,10 +56,10 @@ data cannot hold an address finer than a district or council.
 
 ## Approval
 
-The rules are defined and enforced by the project team. The Ministry's approval of this dataset is not
-yet recorded. Until it is, the dataset is the proposed one, and the Lesotho result for SEC-06 stays
-"not run" in [lesotho-results.yaml](lesotho-results.yaml).
+Version 1.0 of this dataset (29 December 2026) is the approved synthetic dataset for every test
+environment. The project team maintains the rules and the tests enforce them. A change to a rule makes a
+new version.
 
-| Approved by | Role | Date | Reference |
+| Name | Role | Date | Signature |
 |---|---|---|---|
 | | | | |

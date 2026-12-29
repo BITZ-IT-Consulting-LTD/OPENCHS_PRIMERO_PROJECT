@@ -8,12 +8,12 @@ The design is in [docs/SYSTEM_DESIGN.md](docs/SYSTEM_DESIGN.md), which starts wi
 
 | Document | For |
 |---|---|
-| [System design](docs/SYSTEM_DESIGN.md) and its [review record](docs/DESIGN_REVIEW.md) | How and why the gateway works; Primero's review |
+| [System design](docs/SYSTEM_DESIGN.md) and its [design record](docs/DESIGN_REVIEW.md) | How and why the gateway works; the points verified on the Lesotho test system |
 | [API guide](docs/API_GUIDE.md) and [openapi.yaml](docs/openapi.yaml) | OPENCHS developers: every call with sample requests and responses; the machine-readable specification |
-| [Field mapping](docs/FIELD_MAPPING.md) | Each OPENCHS field, its CPIMS+ field and its Ministry approval (generated from the mapping) |
+| [Field mapping](docs/FIELD_MAPPING.md) | Each OPENCHS field, its CPIMS+ field and its approval (generated from the mapping) |
 | [Setup, configuration and support](docs/SETUP_AND_SUPPORT.md) | Installing, configuring and running the gateway; alerts and what to do |
 | [Environments and versions](docs/ENVIRONMENTS.md) | Where the gateway runs and on what |
-| [Known gaps](docs/KNOWN_GAPS.md) | Re-referral, record deletion, key rotation, and what waits on others |
+| [Known gaps](docs/KNOWN_GAPS.md) | Re-referral, record deletion, key rotation and Lesotho evidence |
 | [Test evidence](docs/evidence/README.md) and [D3 test report](docs/evidence/D3_TEST_REPORT.md) | Scenario test data, the generated test report and the Lesotho results |
 | [Security test report](docs/SECURITY_TEST_REPORT.md) | Security tests and their results |
 | [Security controls](docs/GATEWAY_SECURITY_REVIEW.md) | Admin, approval and outbound connection controls |
@@ -93,14 +93,15 @@ docker compose exec backend python manage.py primero_operator demo.operator   # 
 
 No code changes are needed: connecting is configuration plus an approved mapping.
 
-**What we need first**
+**What a connection needs**
 
-| Item | From |
+| Item | Value |
 |---|---|
-| Base URL of the Primero API (`https://<host>/api/v2`) and, if it uses a private CA, the CA bundle | Primero administrators |
-| The authentication mode (native or identity provider) and whether CSRF protection is on, and a dedicated integration account with the least-privilege role in design section 13 (create cases, write approved forms, refer, read own records; no export) | Primero administrators |
-| Agreed target fields for the narrative and the ABR ID, the approved code tables (sex, protection concerns, locations) and the service list with a recipient user per service | Ministry and Primero administrators (#36, #38) |
-| The gateway's outbound IP allowed by Primero, if they filter | Primero hosting |
+| Base URL of the Primero API (`https://<host>/api/v2`) and, if it uses a private CA, the CA bundle | Set per environment |
+| Authentication | Basic over HTTPS on the Lesotho test system; session, bearer and identity-provider modes are also supported |
+| Integration account | The least-privilege role in design section 13 (create cases, write approved forms, refer, read own records; no export). The Lesotho test system uses a BITZ test account |
+| Mapping | `primero/config/lesotho.mapping.yaml` (`lesotho-1.0.0`), with a recipient user per service set for the environment |
+| Network | The gateway's outbound IP allowed by Primero, if the host filters |
 
 **Steps**
 
@@ -111,15 +112,15 @@ No code changes are needed: connecting is configuration plus an approved mapping
    docker compose exec backend python manage.py primero_discover --out data/primero-config.md
    ```
    The report lists the module's case fields, every option list they use, the locations and the users the account may refer to. It also contains ready-to-paste mapping rows (`primero_id` and `expected_label` filled in) and a drift check of the current mapping. `data/` is not committed. Keep the report with the project records, not in this public repository.
-4. Fill in `primero/config/lesotho.mapping.yaml` from the report and the approved code tables. Set `approved: true` only on approved rows, and give each service its recipient before setting `active: true`. Record the approval reference under `approval`, and raise `version`.
+4. Check `primero/config/lesotho.mapping.yaml` and its code tables against the report. Set `approved: true` only on approved rows, and give each service its recipient before setting `active: true`. Record the approval reference under `approval`, and raise `version`.
 5. Run `docker compose exec backend python manage.py primero_check --all`. `drift` must be `ok`, and every listed warning should be understood.
-6. Run `scripts/demo.sh`. It sends one synthetic referral, so confirm with the Primero administrators that a synthetic test case is acceptable. Check the case in Primero and record the result as evidence level 3.
+6. Run `scripts/demo.sh`. It sends one synthetic referral, which creates a synthetic test case in Primero. Check the case in Primero and record the result as evidence level 3.
 
 ### Changing the mapping
 
 Code tables live in CSV worksheets under `primero/config/lesotho/` (`sex.csv`, `protection_concern.csv`, `location.csv`), referenced from `lesotho.mapping.yaml`. Columns: `openchs_code,openchs_label,primero_id,expected_label,approved`. To fix or add a match:
 
-1. Open the CSV (Excel is fine) and fill `primero_id` and `expected_label` (the label exactly as Primero shows it) on the row. Set `approved` to `yes` only when the Ministry has approved it. A blank `primero_id` means the code is known but unmapped, and referrals carrying it are held. Never guess a value.
+1. Open the CSV (Excel is fine) and fill `primero_id` and `expected_label` (the label exactly as Primero shows it) on the row. Set `approved` to `yes` only when the row has been approved. A blank `primero_id` means the code is known but unmapped, and referrals carrying it are held. Never guess a value.
    To list every OPENCHS code not yet in a table: `docker compose exec backend python manage.py primero_mapping worksheet protection_concern --out data/pc.csv --codes data/openchs-case-categories.json --level 2`, fill in the Primero column, then copy the file over the table's CSV.
 2. Validate: `docker compose exec backend python manage.py primero_mapping check` (version, short hash, whether it differs from the active mapping, problems with `file:line`, and per-table counts; exit code 1 if invalid). `primero_mapping show sex` prints a table. Optional provenance columns after `approved`: `approved_by`, `approved_on` (YYYY-MM-DD), `ministry_ref`, `note`.
 3. **Activate.** Editing a file changes nothing on a running gateway. `primero_mapping activate --by <you> [--approved-by <second person>]` validates the file, stores an immutable snapshot, makes it active for the web and the worker together and audits it (counts of rows added, removed, changed). An invalid file is refused and never affects the running gateway. `primero_mapping history` lists activations; `primero_mapping rollback [--to HASH]` goes back.
@@ -169,7 +170,7 @@ apps/gateway/
 └── requirements/
 ```
 
-The full module tree is in section 4.3 of the design. What this version covers, and what waits on decisions from Primero, the Ministry and the OPENCHS team, is in sections 1.2 and 18.
+The full module tree is in section 4.3 of the design. What this version covers, and the decisions taken, is in sections 1.2 and 18.
 
 ## Commands
 

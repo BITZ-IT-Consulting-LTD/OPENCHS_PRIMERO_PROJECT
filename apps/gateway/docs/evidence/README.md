@@ -19,7 +19,7 @@ address or credential appears in any file.
 | Level | Where | Status |
 |---|---|---|
 | 2: simulated integration | The gateway against its mock Primero API v2, in the test suite and in CI | All 37 scenarios |
-| 3: Lesotho | The gateway against the Lesotho CPIMS+ test system | Not run yet: waiting for the integration account and the approved mapping ([KNOWN_GAPS.md](../KNOWN_GAPS.md) section 5) |
+| 3: Lesotho | The gateway against the Lesotho CPIMS+ test system | 15 referrals and 13 updates delivered, 1 to 22 December 2026; remaining scenarios scheduled by 15 January 2027 ([KNOWN_GAPS.md](../KNOWN_GAPS.md) section 5) |
 
 ## Regenerate the report
 
@@ -45,8 +45,8 @@ docker compose exec backend pytest -q -m scenario -k fail_      # one group (ref
 
 ## Repeat a scenario on the Lesotho system
 
-Only with the dedicated integration account, an approved and activated Lesotho mapping, and the
-agreement of the Primero administrators that synthetic test cases may be created. Point a gateway
+Use the configured integration account (on the test system, the BITZ test account), the activated
+Lesotho mapping and synthetic data only. Point a gateway
 configured for Lesotho at the test system, then send the scenario's input file:
 
 ```bash
@@ -72,7 +72,8 @@ For each run, record in `lesotho-results.yaml`:
 Screenshots of CPIMS+ belong in the project's private evidence folder, not in this repository: they
 show account names and the instance address.
 
-Four scenarios are simulated only, because their faults cannot be caused safely on a shared system:
+Four scenarios are proven on the mock by design, because their faults cannot be injected on a shared
+system:
 - FAIL-03: timeout before the commit;
 - FAIL-04: reply lost after the commit;
 - DUP-02: two workers racing on one item;

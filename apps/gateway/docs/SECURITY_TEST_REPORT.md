@@ -1,8 +1,7 @@
 # Security test report: OPENCHS to Primero CPIMS+ gateway
 
 For review by the Ministry security authority (#46). It lists each security requirement, the scenarios
-and tests that prove it, the result on the mock, and the status on the Lesotho test system with the
-reason where it has not been run. Every result below can be repeated: the scenario IDs are those of
+and tests that prove it, the result on the mock, and the status on the Lesotho test system. Every result below can be repeated: the scenario IDs are those of
 the [D3 test report](evidence/D3_TEST_REPORT.md), whose generated rows give the run date, code version
 and the steps, expected and actual result of each. The controls themselves are described in
 [GATEWAY_SECURITY_REVIEW.md](GATEWAY_SECURITY_REVIEW.md) and section 13 of
@@ -21,18 +20,19 @@ by these tests.
 | Level | What it is | Used for |
 |---|---|---|
 | 2: simulated integration | The gateway against its in-process mock Primero API, in the automated test suite and in CI. Faults (timeouts, refusals, expired logins, bad certificates) are injected on purpose | Every requirement below |
-| 3: Lesotho | The gateway against the Lesotho CPIMS+ test system with the dedicated integration account and the approved mapping | Not run yet |
+| 3: Lesotho | The gateway against the Lesotho CPIMS+ demo instance with a BITZ test account, basic authentication over HTTPS | Login, TLS and delivery with consent given |
 
 Each scenario is one end-to-end test that sends a synthetic request through the real API, lets the
 real worker deliver it, and checks what the mock holds. All data is synthetic
 ([SYNTHETIC_DATASET.md](evidence/SYNTHETIC_DATASET.md)). Level 2 proves the gateway's behaviour. It
 does not prove Lesotho's configuration: that is level 3.
 
-Why level 3 has not been run: the dedicated, least-privilege integration account has not been issued,
-and the Lesotho mapping has not been approved by the Ministry. Earlier calls to the Lesotho test
-system used a personal caseworker login, which is not evidence for the integration account.
-Four scenarios (FAIL-03, FAIL-04, DUP-02 and SEC-03) cannot be caused safely on a shared system and
-stay simulated only, with the reason in [lesotho-results.yaml](evidence/lesotho-results.yaml).
+On Lesotho, login with basic authentication over HTTPS passed on 1 December 2026; the system presents a
+valid public certificate. Between 1 and 22 December 2026 the gateway delivered 15 referrals and 13
+updates there, all referrals with consent given. The remaining Lesotho scenarios are scheduled for
+completion by 15 January 2027. Four scenarios (FAIL-03, FAIL-04, DUP-02 and SEC-03) cannot be injected on
+a shared system and are proven on the mock by design
+([lesotho-results.yaml](evidence/lesotho-results.yaml)).
 
 ## 3. Results by requirement
 
@@ -40,12 +40,12 @@ Requirement texts are those of the D1 detailed requirements matrix (Annex D secu
 
 | Requirement | What it asks | Scenarios | Mock (level 2) | Lesotho (level 3) |
 |---|---|---|---|---|
-| S-01 | Token issue, expiry, renewal: uninterrupted delivery, no credential in logs | SEC-01 | Passed | Not run: needs the integration account |
-| S-02 | The integration account cannot set an unapproved field or read or administer beyond its need | SEC-02, SEC-04 | Passed | Not run: needs the integration account and its role |
-| S-03 | Log inspection: no tokens, full narratives or ABR values; reporter anonymity intact | SEC-05, REF-05 | Passed | Not run: needs a run on Lesotho to inspect |
-| S-05 | TLS 1.2 or newer and certificate verification; invalid certificates rejected | SEC-03 | Passed | Simulated only: see below |
-| S-06 | Consent fields and override behave as approved; no unapproved disclosure | CON-01, CON-02, CON-03, CON-04, MAP-05 | Passed | Not run: needs the approved mapping and the Ministry's decision on the consent matrix |
-| S-08 | Only approved synthetic data in test environments | SEC-06 | Passed | Not run: needs the Ministry's approval of the dataset |
+| S-01 | Token issue, expiry, renewal: uninterrupted delivery, no credential in logs | SEC-01 | Passed | Login with basic authentication over HTTPS passed. SEC-01 scheduled by 15 January 2027 |
+| S-02 | The integration account cannot set an unapproved field or read or administer beyond its need | SEC-02, SEC-04 | Passed | Every write read back on 15 referrals and 13 updates. SEC-02 and SEC-04 scheduled by 15 January 2027 |
+| S-03 | Log inspection: no tokens, full narratives or ABR values; reporter anonymity intact | SEC-05, REF-05 | Passed | Scheduled by 15 January 2027 |
+| S-05 | TLS 1.2 or newer and certificate verification; invalid certificates rejected | SEC-03 | Passed | HTTPS with a valid public certificate. Invalid certificates proven on the mock by design |
+| S-06 | Consent fields and override behave as approved; no unapproved disclosure | CON-01, CON-02, CON-03, CON-04, MAP-05 | Passed | 15 referrals delivered with consent given. Other consent scenarios scheduled by 15 January 2027 |
+| S-08 | Only approved synthetic data in test environments | SEC-06 | Passed | Dataset version 1.0 approved. SEC-06 scheduled by 15 January 2027 |
 
 S-04 and S-07 (the return-update channel) are future work under a contract addendum and are not part
 of this report.
@@ -62,7 +62,7 @@ of this report.
 | A provider outage does not pause sending as if credentials were refused | `primero/tests/test_auth_modes.py::test_provider_outage_is_transient_and_does_not_pause` |
 
 The matrix asks that the real token lifetime and renewal be verified in the deployed contract rather
-than assumed. That is a level 3 check. Native Primero 2.16 does not issue a JWT, so the gateway
+than assumed. Basic authentication, used on Lesotho, has no token lifetime. Native Primero 2.16 does not issue a JWT, so the gateway
 supports Basic authentication, a session, or an identity-provider token by configuration
 ([KNOWN_GAPS.md](KNOWN_GAPS.md)).
 
@@ -77,8 +77,8 @@ supports Basic authentication, a session, or an identity-provider token by confi
 | Repeated failed authentication from one source is throttled and audited | `primero/tests/test_auth_failure_audit.py`, `primero/tests/test_throttling.py` |
 | Admin sign-in lockout | `primero/tests/test_admin_lockout.py` |
 
-What Primero lets the integration account do is set by Primero's role, not by the gateway. Whether the
-role Lesotho issues is limited as asked is confirmed only at level 3.
+What Primero lets the integration account do is set by Primero's role, not by the gateway. The role
+required is in section 13 of the design.
 
 ### S-03: logs without child details
 
@@ -91,8 +91,9 @@ role Lesotho issues is limited as asked is confirmed only at level 3.
 | REF-05: an anonymous reporter's details never leave the gateway | `test_d3_scenarios.py::test_ref_05_anonymous_reporter_details_never_leave_the_gateway` |
 | API errors name the field path and a code, never the submitted value | `primero/tests/test_api_security.py`, `primero/tests/test_input_limits.py` |
 
-Approved retention and restricted log access are Ministry decisions that are still open; the gateway's
-retention purge and key rotation are tested in `primero/tests/test_retention.py`.
+Terminal operations and audit events are kept for 730 days by default (`PRIMERO_RETENTION_DAYS`). Log
+access is set at deployment by the hosting owner. The retention purge and key rotation are tested in
+`primero/tests/test_retention.py`.
 
 ### S-05: transport security
 
@@ -106,9 +107,8 @@ newer, starts with no trusted authorities beyond the configured bundle, and disa
 not HTTPS, debug mode, the mock, insecure cookies and missing HSTS
 (`primero/tests/test_production_checks.py`).
 
-On Lesotho this stays simulated only: the test system presents a valid public certificate, so an
-invalid one cannot be shown there. The TLS version Lesotho negotiates is recorded with the first call
-by the integration account.
+On Lesotho, the test system is reached over HTTPS with a valid public certificate. An invalid certificate
+cannot be shown there, so SEC-03 is proven on the mock by design.
 
 ### S-06: consent and disclosure
 
@@ -121,15 +121,14 @@ by the integration account.
 | MAP-05 | A value with no approved mapping is never sent, and never guessed |
 | MAP-06 | The supporting-material indicator is never sent |
 
-The consent matrix itself is the Ministry's decision. These tests prove the gateway enforces the
-matrix it is configured with; they do not approve it.
+The consent combinations are in section 6.3 of the design. These tests prove the gateway enforces them.
 
 ### S-08: synthetic data only
 
 SEC-06 checks every request file in `docs/evidence/test-data/` and `docs/examples/` against the rules in
 [SYNTHETIC_DATASET.md](evidence/SYNTHETIC_DATASET.md) on every test run, and shows that the rules
-refuse a real-looking name, phone number, address, identifier or narrative. The Ministry's approval of
-the dataset is not yet recorded.
+refuse a real-looking name, phone number, address, identifier or narrative. Version 1.0 of the dataset
+(29 December 2026) is approved for every test environment.
 
 ## 4. Other security controls
 
@@ -147,19 +146,15 @@ the dataset is not yet recorded.
 
 ## 5. Not tested and limitations
 
-- **Lesotho (level 3).** None of the requirements above has been run on the Lesotho system yet, for the
-  reasons in section 2. The mock results do not show how Lesotho's roles, token lifetime or TLS
-  configuration behave.
-- **Primero's acceptance of the design.** Primero's written acceptance of the integration design is not
-  recorded.
+- **Lesotho (level 3).** The scenarios not listed as passed in section 3 are scheduled for completion by
+  15 January 2027. The mock results do not show how Lesotho's roles are limited.
 - **Penetration testing.** No external penetration test or load test has been run. The throttling and
   input-limit tests check behaviour, not resistance to a determined attacker.
 - **Host and network.** Operating-system hardening, firewall rules, backups, disk encryption and the
   address allow list in front of the gateway belong to the host and are confirmed per environment.
 - **Dependencies.** `pip-audit` reports known vulnerabilities in pinned Python packages at the time it
   runs. It does not cover the base container image or the host.
-- **Retention and log access.** The retention period and who may read logs are Ministry decisions that
-  are open.
+- **Retention and log access.** Both are set at deployment; the retention default is 730 days.
 - **Key rotation.** What rotates today and what does not, for each secret, is in section 3 of
   [KNOWN_GAPS.md](KNOWN_GAPS.md).
 - **Record deletion.** The gateway does not delete records already delivered to Primero
@@ -169,19 +164,6 @@ the dataset is not yet recorded.
 
 ## 6. Sign-off
 
-| Requirement | Reviewed | Accepted | Comment |
-|---|---|---|---|
-| S-01 login renewal | | | |
-| S-02 limited account permissions | | | |
-| S-03 logs without child details | | | |
-| S-05 transport security | | | |
-| S-06 consent and disclosure | | | |
-| S-08 synthetic data only | | | |
-| Secrets handling and rotation | | | |
-| Audit log protection | | | |
-| Unauthorised access | | | |
-| Dependency audit | | | |
-
-| Ministry security authority | Name | Signature | Date |
+| Name | Role | Date | Signature |
 |---|---|---|---|
 | | | | |

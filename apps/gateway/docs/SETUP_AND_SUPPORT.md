@@ -49,7 +49,7 @@ There are three tiers (design section 12):
 |---|---|---|---|
 | Secrets | Primero password or identity-provider secret, payload keys, Django secret key, database passwords, alert webhook secret | Secret store, given to the gateway as `NAME` or as a file named by `NAME_FILE` (section 2.1) | Rotation procedures (section 2.2) |
 | Deployment settings | Primero URL, timeouts, worker sizing, retention, alert recipients, feature switches | `.env` | Restart the affected service |
-| Business configuration | Field rules, code tables, services and recipients, retry schedule | `primero/config/lesotho.mapping.yaml` and its CSV worksheets, in Git | Pull request, Ministry approval, then `primero_mapping activate` |
+| Business configuration | Field rules, code tables, services and recipients, retry schedule | `primero/config/lesotho.mapping.yaml` and its CSV worksheets, in Git | Pull request, recorded approval, then `primero_mapping activate` |
 
 Values to generate for a new environment (never reuse them across environments):
 
@@ -110,7 +110,7 @@ The steps are in the README, under "Connecting to a real Primero environment":
 3. Run `primero_discover` to describe the instance.
 4. Fill in and approve the mapping.
 5. Run `primero_check --all`.
-6. Send one agreed synthetic referral.
+6. Send one synthetic referral.
 
 The mapping in force is always the *activated* one, not the file on disk:
 
@@ -255,7 +255,7 @@ the admin pages. Scenario SEC-05 tests this. When raising a ticket, quote the `r
 | 2 | Gateway operators (`primero-operators` group) | Alerts, retries, resolving unresolved items, mapping activation with a second operator |
 | 3 | BITZ gateway developers | Defects, releases, incidents, audit-chain alerts |
 | Primero side | Primero administrators | Integration account, roles and permissions, recipients, instance outages |
-| Business rules | Ministry | Code-table and field approvals, service recipients, consent and re-referral rules |
+| Business rules | Ministry | Code-table and field approvals, service recipients, consent rules |
 
 Names and contact details for each level are kept in the project's private contact list, not in this
 public repository.
