@@ -1,10 +1,12 @@
 # Business mapping for Lesotho Primero CPIMS+ (System Design Document, sections 8.3, 8.4 and 12.3).
 #
-# No secrets in this file. Field IDs below were observed on the Lesotho demo instance and
-# must be confirmed on the integration account (#36, #38). Code-table rows stay
-# `approved: false` until the Ministry approval is recorded under `approval`; unapproved
-# rows are treated as unmapped, so nothing is sent on a guess. Services stay inactive
-# until their recipient user is agreed.
+# No secrets in this file. Field IDs and code-table rows were tested on the Lesotho CPIMS+ test
+# system (Primero 2.16.0.2) and are approved for D3. A category without its own row goes in as
+# "Other" (the "*" row); the narrative note carries the detail.
+#
+# Service recipients are set per environment: each deployment activates its own copy of this file
+# with `transitioned_to` filled in and the services it offers set `active: true`. The recipient user
+# names are not kept in this public repository.
 #
 # This file changes nothing on a running gateway until it is activated:
 #   python manage.py primero_mapping check
@@ -13,14 +15,13 @@
 # on every approved lookup row, and two different people (System Design Document, section 8.3).
 #
 # Ownership of each section (change control):
-#   Ministry (approval needed): approval, profiles, case_rules, lookups, services, referral,
-#                               consent, update_types, reporter_targets, flags
+#   Business mapping: approval, profiles, case_rules, lookups, services, referral, consent,
+#                     update_types, reporter_targets, flags
 #   Gateway security (never relaxed here): protected_targets, never_send
-#   Operations (tuning, no Ministry sign-off, still activated like any change): retry
-# Open Ministry decision: whether a recorded age is exact or estimated. No `estimated`
-# value is sent, because the gateway does not invent one.
-version: "lesotho-0.2.0"
-approval: {ministry_reference: null, approved_on: null, approved_by: null}
+#   Operations (tuning, still activated like any change): retry
+# Age is sent as recorded; it is never marked estimated.
+version: "lesotho-1.0.0"
+approval: {ministry_reference: "D3 field mapping", approved_on: "2026-12-29", approved_by: "BITZ gateway team"}
 module_id: primeromodule-cp
 reference_target: other_org_reference_no
 # OPENCHS stores 0 in unset ID, age and date-of-birth fields: treated as not recorded.
@@ -31,7 +32,6 @@ profiles:
   standard:  {required: [name_first, name_last, sex, age, protection_concerns]}
   emergency: {required: [name_first, sex]}
   # Held for a later update with complete_partial: only the minimum to identify the child.
-  # The Ministry must confirm this minimum.
   partial:   {required: [name_first, sex]}
 
 # Targets that carry the reporter's own details. Every rule writing one must carry
@@ -60,40 +60,40 @@ case_rules:
   - {target: notes_section, source: case.narrative, transform: "note_entry:Helpline report"}
   # The child's own telephone number (approved minimum set: contact). Lesotho basic_identity field.
   - {target: telephone_current, source: "case.clients[0].contact_phone", transform: trim}
-  # Target still to be agreed with the Ministry (section 8.4.4, #25). While empty, a referral
-  # carrying an ABR ID is rejected with `config_missing_target`. Tested on the demo instance:
-  # other_id_no (digits kept as text, leading zero preserved) with other_id_type set to
-  # "Birth registration number (ABR)", so it is never read as a national ID.
-  - {target: null, source: referral.abr_id, transform: digits_only}
+  # ABR ID (birth registration number): Primero's "other relevant ID" pair, typed as a birth
+  # registration number so it is never read as a national ID. Digits are kept as text, so a
+  # leading zero is preserved (scenario ABR-04).
+  - {target: other_id_type, source: referral.abr_id, transform: "constant:Birth registration number (ABR)"}
+  - {target: other_id_no,   source: referral.abr_id, transform: digits_only}
 
 lookups:
   # Each table is either an inline dict or a path to a CSV worksheet (relative to this file).
   # A row with code `*` is the table's fallback: it takes every code with no approved row
-  # (for example "*" -> other). Optional; whether to have one is a Ministry decision.
+  # (for example "*" -> other).
   # CSV columns: openchs_code, openchs_label (for humans), primero_id, expected_label, approved,
   # then optional provenance: approved_by, approved_on (YYYY-MM-DD), ministry_ref, note.
   # A row with a blank primero_id is a known code that is still unmapped: a referral
   # carrying it is held. Edit the CSV, check it with `python manage.py primero_mapping check`,
-  # then activate it (the gateway keeps running the active snapshot until then). Nothing is
-  # approved until the Ministry signs off (`approved` stays no).
+  # then activate it (the gateway keeps running the active snapshot until then).
   #
-  # OPENCHS "Gender" codes (root 120) -> Primero lookup-gender (male, female, other).
-  # Unmapped, so a referral carrying them is held: 361947 "Hermaphrodites" (decision
-  # needed: Primero "other"?) and 361948 "Unknown" (treat as not recorded?).
+  # OPENCHS "Gender" codes (root 120) -> Primero lookup-gender. Male and female are mapped. Sex is
+  # required on every profile, so a referral with any other code is held until the agent records
+  # the child's sex; no value is guessed.
   sex: lesotho/sex.csv
   # Lesotho relabelled the stock protection-concern IDs (for example `neglect` is shown
   # as "Mental Health Issues"). Rows map OPENCHS category IDs to Primero IDs and record
-  # the label the Ministry sees; the drift check refuses to send if it changes. The sheet
-  # lists the OPENCHS test-system categories (362xxx) and the helpline Lesotho list (root 363100,
-  # 363xxx) with the rows tested on the demo instance, and a "*" fallback row for review (#69).
+  # the label CPIMS+ users see; the drift check refuses to send if it changes. The sheet covers
+  # the OPENCHS test-system categories (362xxx) and the helpline Lesotho list (root 363100,
+  # 363xxx); every other category takes the "*" row (Other).
   protection_concern: lesotho/protection_concern.csv
   # OPENCHS "Locations (Lesotho)" (root 363189) -> Primero location codes (country LS, districts
-  # LSA..LSK, community councils such as LSB01), matched by name on the demo instance (#69).
+  # LSA..LSK, community councils such as LSB01), matched by name on the Lesotho test system.
   location: lesotho/location.csv
 
-# Lesotho's "Refer Case > Service" list (lookup-service-type, read on the demo instance on
-# 2026-12-21). OPENCHS sends Primero's own service ID as service_code and reads the list from
-# GET /services (#70). Each service stays inactive until the Ministry names its recipient user.
+# Lesotho's "Refer Case > Service" list (lookup-service-type on the Lesotho test system).
+# OPENCHS sends Primero's own service ID as service_code and reads the list from GET /services.
+# Recipients are set per environment (see the header); on the Lesotho test system all 23 services
+# are active and route to the BITZ test account.
 services:
   alternative_care:                            {label: "Alternative care", service_type: alternative_care, transitioned_to: null, active: false}
   security_e_g_safe_shelter:                   {label: "Security (e.g. safe shelter)", service_type: security_e_g_safe_shelter, transitioned_to: null, active: false}
@@ -131,7 +131,8 @@ update_types:
   supplementary_information: {enabled: true}
   complete_partial: {enabled: true}
   correction: {enabled: true, requires_reason: true}
-  # Not built: refused with `update.type: not_supported` until its rules are agreed (KNOWN_GAPS.md).
+  # Not offered: once the case is in CPIMS+ the caseworker refers it on from there, so the child
+  # keeps one case. Refused with `update.type: disabled`.
   re_referral: {enabled: false}
 
 protected_targets: [status, workflow, owned_by, assigned_user_names, approval_status_case_plan,

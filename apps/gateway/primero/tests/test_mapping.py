@@ -118,13 +118,13 @@ def test_resolve_path():
     assert resolve_path(ctx, "case.missing.a") is None
 
 
-def test_lesotho_mapping_loads_and_blocks_until_approved():
+def test_lesotho_mapping_maps_the_tested_values_and_holds_a_service_without_a_recipient():
     lesotho = load_mapping(CONFIG_DIR / "lesotho.mapping.yaml")
-    assert lesotho.active_services() == {}
+    assert lesotho.active_services() == {}  # recipients are set per environment
     result = build_create(referral_body(), lesotho, REF)
     codes = issues(result)
     assert not [code for code in codes if code[0] == "case.narrative"]  # written as a case note
-    assert ("case.clients[0].contact_sex_id", "unmapped_value") in codes  # rows not approved yet
+    assert not [code for code in codes if code[0] == "case.clients[0].contact_sex_id"]  # approved row
     assert ("referral.service_code", "service_inactive") in codes
 
 

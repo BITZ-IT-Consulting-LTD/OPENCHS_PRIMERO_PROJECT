@@ -2,9 +2,9 @@
 """Write docs/FIELD_MAPPING.md from the Lesotho mapping file, so the document never drifts from it.
 
 For every OPENCHS field the gateway sends: its CPIMS+ field, how it is converted, where it is
-required, its value table, whether it is in the mapping used on the Lesotho demo instance, and
-whether the Ministry has approved it. Then every value table row by row, the services, and the
-fields that are not mapped yet (docs/field-mapping-register.yaml).
+required, its value table, whether it was tested on the Lesotho CPIMS+ test system, and its
+approval. Then every value table row by row, the services, and the information that is not sent
+(docs/field-mapping-register.yaml).
 
 Run from apps/gateway:  python scripts/field_mapping_report.py [--mapping primero/config/lesotho.mapping.yaml]
 """
@@ -56,15 +56,15 @@ def render(cfg, register: dict, mapping_path: Path) -> str:
         f"`{mapping_path.relative_to(ROOT).as_posix()}` (version `{cfg.version}`). Do not edit by hand: change",
         "the mapping or `docs/field-mapping-register.yaml` and run the script again.",
         "",
-        f"**Ministry approval of this mapping: {status}.** A value-table row is sent only when it is approved,",
-        "and a service only when it is active with a named recipient. Until then a referral that needs an",
+        f"**Approval of this mapping: {status}.** A value-table row is sent only when it is approved,",
+        "and a service only when it is active with a named recipient. Otherwise a referral that needs an",
         "unapproved value is held as `unmapped_value` or refused as `service_inactive`: the gateway never sends",
-        "a guessed value. *Demo-tested* means the rule is in the test mapping used against the Lesotho demo",
-        "instance (Primero 2.16.0.2); it is evidence that the field exists and accepts the value, not an approval.",
+        "a guessed value. *Lesotho-tested* means the rule was exercised on the Lesotho CPIMS+ test system",
+        "(Primero 2.16.0.2) and CPIMS+ accepted the value.",
         "",
         "## Fields",
         "",
-        "| # | OPENCHS field | Meaning | CPIMS+ field | Conversion | Required in | Demo-tested | Ministry approval |",
+        "| # | OPENCHS field | Meaning | CPIMS+ field | Conversion | Required in | Lesotho-tested | Approval |",
         "|---|---|---|---|---|---|---|---|",
     ]
     n = 0
@@ -137,16 +137,16 @@ def render(cfg, register: dict, mapping_path: Path) -> str:
         "|---|---|---|---|---|",
     ]
     for code, service in cfg.services.items():
-        recipient = "named" if service.get("transitioned_to") else "not named"
+        recipient = "named" if service.get("transitioned_to") else "set per environment"
         out.append(
             f"| `{code}` | {cell(service.get('label'))} | `{cell(service.get('service_type'))}` | {recipient} | "
             f"{'yes' if service.get('active') else 'no'} |"
         )
     out += [
         "",
-        "## Not mapped yet",
+        "## Information not sent",
         "",
-        "| Information | Status | Decision by |",
+        "| Information | Decision | Reference |",
         "|---|---|---|",
     ]
     for item in register.get("pending", []):

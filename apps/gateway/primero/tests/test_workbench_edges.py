@@ -999,9 +999,8 @@ def test_value_edit_on_a_worksheet_table_keeps_the_worksheet_rows(settings, admi
     assert content_of(draft)["lookups"]["sex"] == "lesotho/sex.csv"
     draft.options = {"sex": {"male": "Male", "female": "Female"}}
     draft.save(update_fields=["options"])
-    act(draft, admin_user, "row", table="sex", code="361947", target="female", **APPROVAL)
+    act(draft, admin_user, "row", table="sex", code="122", target="female", **APPROVAL)
     rows = content_of(draft)["lookups"]["sex"]
-    assert rows["121"] == {"primero_id": "male", "expected_label": "Male", "approved": False}
-    assert rows["122"] == {"primero_id": "female", "expected_label": "Female", "approved": False}
-    assert rows["361947"]["approved"] is True and rows["361947"]["ministry_ref"] == "Synthetic approval"
-    assert prepared(draft)[0].lookups["sex"]["361947"]["primero_id"] == "female"
+    assert rows["121"]["primero_id"] == "male" and rows["121"]["approved"] is True  # untouched worksheet row
+    assert rows["122"]["approved"] is True and rows["122"]["ministry_ref"] == "Synthetic approval"
+    assert prepared(draft)[0].lookups["sex"]["122"]["primero_id"] == "female"

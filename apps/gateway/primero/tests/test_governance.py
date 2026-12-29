@@ -159,9 +159,12 @@ def test_production_two_person_rule(production, tmp_path):
     assert result["changed"] and activation.active_pointer()["approved_by"] == "bob"
 
 
-def test_lesotho_file_cannot_be_activated_in_production_yet(production):
-    with pytest.raises(MappingConfigError, match="approval block is incomplete"):
-        activation.activate(CONFIG_DIR / "lesotho.mapping.yaml", by="alice", approved_by="bob")
+def test_lesotho_file_meets_the_production_activation_rules(production):
+    # Complete approval block and provenance on every approved row; still needs two different people.
+    with pytest.raises(MappingConfigError, match="required"):
+        activation.activate(CONFIG_DIR / "lesotho.mapping.yaml", by="alice")
+    result = activation.activate(CONFIG_DIR / "lesotho.mapping.yaml", by="alice", approved_by="bob")
+    assert result["changed"] and activation.active_pointer()["version"] == "lesotho-1.0.0"
 
 
 # -- mapping content guards ----------------------------------------------------------

@@ -200,15 +200,18 @@ def test_command_worksheet_adds_missing_codes(active, tmp_path):
     assert out_path.read_text(encoding="utf-8-sig").splitlines()[0].startswith(HEADER.strip())
 
 
-def test_lesotho_mapping_loads_and_nothing_is_approved():
+def test_lesotho_mapping_loads_with_the_tested_tables_approved():
     cfg = load_mapping(CONFIG_DIR / "lesotho.mapping.yaml")
-    # Proposed rows carry their Primero IDs for review, but none is approved, so none is sent.
+    # Every row tested on the Lesotho system is approved, with who approved it and when.
     assert cfg.lookups["protection_concern"]["362263"]["primero_id"] == "physical_abuse_violence"
-    assert not any(row["approved"] for table in cfg.lookups.values() for row in table.values())
+    rows = [row for sheet in cfg.sheets.values() for row in sheet]
+    assert rows and all(row["approved"] and row["approved_by"] and row["approved_on"] for row in rows)
+    assert all(row["approved"] for table in cfg.lookups.values() for row in table.values())
     assert cfg.lookups["sex"]["122"]["primero_id"] == "female"
-    assert cfg.lookups["location"]["363207"]["primero_id"] == "LSB01"  # a Butha-Buthe council (#69)
+    assert cfg.lookups["location"]["363207"]["primero_id"] == "LSB01"  # a Butha-Buthe council
+    # A category without its own row goes in as "Other"; no row is left blank (blank rows hold a referral).
+    assert cfg.lookups["protection_concern"]["*"]["primero_id"] == "other"
+    assert all(r["primero_id"] for rows_ in cfg.sheets.values() for r in rows_)
+    # Recipients are set per environment, so the public file activates no service by itself.
     assert cfg.active_services() == {} and cfg.update_types["re_referral"]["enabled"] is False
-    assert not any(row["approved"] for rows in cfg.sheets.values() for row in rows)
-    codes = {r["openchs_code"] for r in cfg.sheets["protection_concern"]}
-    assert {"362432", "362420", "362227", "362235", "362242", "362413", "362247", "362260", "362263", "362271"} <= codes
-    assert {r["openchs_code"] for r in cfg.sheets["sex"]} == {"121", "122", "361947", "361948"}
+    assert {r["openchs_code"] for r in cfg.sheets["sex"]} == {"121", "122"}
